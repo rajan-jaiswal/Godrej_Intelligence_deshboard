@@ -17,7 +17,7 @@ import { computeAnalyticsBundle } from './analytics.js';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 dotenv.config({ path: path.resolve(__dirname, '../.env') });
 
-const PORT = Number(process.env.API_PORT || 4000);
+const PORT = Number(process.env.PORT || process.env.API_PORT || 4000);
 const SUPABASE_URL = (process.env.SUPABASE_URL || '').trim();
 const SUPABASE_KEY = (
   process.env.SUPABASE_SECRET_KEY ||
@@ -54,28 +54,32 @@ function readJsonSafe(filePath, fallback = null) {
   return fallback;
 }
 
+let memSiteTraffic = null;
+
 function recordSitePageView(pageId = 'overview', referrer = '') {
+  const base = memSiteTraffic || readJsonSafe(SITE_TRAFFIC_PATH, {
+    totalVisits: 0,
+    pageViews: {},
+    dailyVisits: {},
+    recentReferrers: {},
+    lastUpdated: null,
+  });
+  const today = new Date().toISOString().slice(0, 10);
+  base.totalVisits = (base.totalVisits || 0) + 1;
+  base.pageViews[pageId] = (base.pageViews[pageId] || 0) + 1;
+  base.dailyVisits[today] = (base.dailyVisits[today] || 0) + 1;
+  const cleanRef = String(referrer || 'direct').slice(0, 80);
+  base.recentReferrers[cleanRef] = (base.recentReferrers[cleanRef] || 0) + 1;
+  base.lastUpdated = new Date().toISOString();
+  memSiteTraffic = base;
+
   try {
     fs.mkdirSync(DATA_DIR, { recursive: true });
-    const current = readJsonSafe(SITE_TRAFFIC_PATH, {
-      totalVisits: 0,
-      pageViews: {},
-      dailyVisits: {},
-      recentReferrers: {},
-      lastUpdated: null,
-    });
-    const today = new Date().toISOString().slice(0, 10);
-    current.totalVisits = (current.totalVisits || 0) + 1;
-    current.pageViews[pageId] = (current.pageViews[pageId] || 0) + 1;
-    current.dailyVisits[today] = (current.dailyVisits[today] || 0) + 1;
-    const cleanRef = String(referrer || 'direct').slice(0, 80);
-    current.recentReferrers[cleanRef] = (current.recentReferrers[cleanRef] || 0) + 1;
-    current.lastUpdated = new Date().toISOString();
-    fs.writeFileSync(SITE_TRAFFIC_PATH, JSON.stringify(current, null, 2), 'utf-8');
-    return current;
+    fs.writeFileSync(SITE_TRAFFIC_PATH, JSON.stringify(base, null, 2), 'utf-8');
   } catch {
-    return null;
+    // Read-only serverless filesystems (e.g., Vercel) use in-memory state cleanly
   }
+  return base;
 }
 
 async function fetchLiveSupabaseData() {
@@ -687,7 +691,11 @@ if (fs.existsSync(distDir)) {
   });
 }
 
-app.listen(PORT, () => {
-  console.log(`Godrej MHE API Server listening on http://localhost:${PORT}`);
-  getDashboardData(false).catch(() => {});
-});
+if (!process.env.VERCEL) {
+  app.listen(PORT, () => {
+    console.log(`Godrej MHE API Server listening on http://localhost:${PORT}`);
+    getDashboardData(false).catch(() => {});
+  });
+}
+
+export default app;

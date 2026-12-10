@@ -2,12 +2,20 @@
   "name": "godrej-mhe-competitor-intelligence",
   "version": "1.0.0",
   "private": true,
+  "type": "module",
   "scripts": {
     "install:all": "cd server && npm install && cd ../web && npm install",
-    "build": "cd web && npm run build",
+    "build": "cd web && npm install && npm run build",
     "start": "node server/index.js",
     "dev:server": "node --watch server/index.js",
     "dev:web": "cd web && npm run dev",
     "test:node": "node --test server/test_analytics.mjs"
+  },
+  "dependencies": {
+    "@google/genai": "^1.0.0",
+    "@supabase/supabase-js": "^2.49.0",
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2"
   }
 }

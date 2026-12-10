@@ -1,0 +1,13 @@
+{
+  "name": "godrej-mhe-competitor-intelligence",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "install:all": "cd server && npm install && cd ../web && npm install",
+    "build": "cd web && npm run build",
+    "start": "node server/index.js",
+    "dev:server": "node --watch server/index.js",
+    "dev:web": "cd web && npm run dev",
+    "test:node": "node --test server/test_analytics.mjs"
+  }
+}

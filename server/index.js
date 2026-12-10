@@ -1,0 +1,693 @@
+/**
+ * Express API Server for Godrej MHE Competitor Intelligence Platform (₹0 Stack).
+ * Connects directly to Supabase (PostgreSQL + pgvector) and Google AI Studio.
+ */
+
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import cors from 'cors';
+import dotenv from 'dotenv';
+import express from 'express';
+import { createClient } from '@supabase/supabase-js';
+import { GoogleGenAI } from '@google/genai';
+import { computeAnalyticsBundle } from './analytics.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+dotenv.config({ path: path.resolve(__dirname, '../.env') });
+
+const PORT = Number(process.env.API_PORT || 4000);
+const SUPABASE_URL = (process.env.SUPABASE_URL || '').trim();
+const SUPABASE_KEY = (
+  process.env.SUPABASE_SECRET_KEY ||
+  process.env.SUPABASE_SERVICE_KEY ||
+  process.env.SUPABASE_PUBLISHABLE_KEY ||
+  process.env.SUPABASE_ANON_KEY ||
+  ''
+).trim();
+const GEMINI_API_KEY = (process.env.GEMINI_API_KEY || '').trim();
+const DASHBOARD_PASSWORD = (process.env.DASHBOARD_PASSWORD || '').trim();
+
+const supabase = SUPABASE_URL && SUPABASE_KEY ? createClient(SUPABASE_URL, SUPABASE_KEY) : null;
+const genai = GEMINI_API_KEY ? new GoogleGenAI({ apiKey: GEMINI_API_KEY }) : null;
+
+const app = express();
+app.use(cors());
+app.use(express.json({ limit: '1mb' }));
+
+let cacheEntry = { ts: 0, data: null, refreshing: null };
+const CACHE_TTL_MS = 300_000;
+const DATA_DIR = path.resolve(__dirname, '../data');
+const WEB_BENCHMARK_PATH = path.join(DATA_DIR, 'web_benchmark.json');
+const TRANCO_TRAFFIC_PATH = path.join(DATA_DIR, 'tranco_traffic.json');
+const SITE_TRAFFIC_PATH = path.join(DATA_DIR, 'site_traffic.json');
+
+function readJsonSafe(filePath, fallback = null) {
+  try {
+    if (fs.existsSync(filePath)) {
+      return JSON.parse(fs.readFileSync(filePath, 'utf-8'));
+    }
+  } catch {
+    // Ignore malformed cache file
+  }
+  return fallback;
+}
+
+function recordSitePageView(pageId = 'overview', referrer = '') {
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    const current = readJsonSafe(SITE_TRAFFIC_PATH, {
+      totalVisits: 0,
+      pageViews: {},
+      dailyVisits: {},
+      recentReferrers: {},
+      lastUpdated: null,
+    });
+    const today = new Date().toISOString().slice(0, 10);
+    current.totalVisits = (current.totalVisits || 0) + 1;
+    current.pageViews[pageId] = (current.pageViews[pageId] || 0) + 1;
+    current.dailyVisits[today] = (current.dailyVisits[today] || 0) + 1;
+    const cleanRef = String(referrer || 'direct').slice(0, 80);
+    current.recentReferrers[cleanRef] = (current.recentReferrers[cleanRef] || 0) + 1;
+    current.lastUpdated = new Date().toISOString();
+    fs.writeFileSync(SITE_TRAFFIC_PATH, JSON.stringify(current, null, 2), 'utf-8');
+    return current;
+  } catch {
+    return null;
+  }
+}
+
+async function fetchLiveSupabaseData() {
+  if (!supabase) {
+    throw new Error('SUPABASE_URL and SUPABASE_SECRET_KEY (or publishable key) must be configured in .env');
+  }
+
+  const tables = [
+    'competitors',
+    'crawl_snapshots',
+    'products',
+    'brochure_chunks',
+    'news_events',
+    'serp_keywords',
+    'serp_rankings',
+    'battle_cards',
+  ];
+
+  const [
+    compsRes,
+    snapsRes,
+    prodsRes,
+    chunksRes,
+    newsRes,
+    kwsRes,
+    ranksPage1,
+    ranksPage2,
+    cardsRes,
+    ...countResults
+  ] = await Promise.all([
+    supabase.from('competitors').select('*').eq('active', true).order('tier').order('name'),
+    supabase.from('crawl_snapshots').select('id,competitor_id,url,content_hash,raw_markdown,summary_json,detected_change,crawled_at').order('crawled_at', { ascending: false }).limit(250),
+    supabase.from('products').select('*').order('updated_at', { ascending: false }).limit(500),
+    supabase.from('brochure_chunks').select('competitor_id,source_url,chunk_text').limit(300),
+    supabase.from('news_events').select('*').order('published_at', { ascending: false }).limit(400),
+    supabase.from('serp_keywords').select('*').eq('active', true).order('priority').order('keyword'),
+    supabase.from('serp_rankings').select('*').order('checked_at', { ascending: false }).range(0, 999),
+    supabase.from('serp_rankings').select('*').order('checked_at', { ascending: false }).range(1000, 1999),
+    supabase.from('battle_cards').select('*').order('updated_at', { ascending: false }),
+    ...tables.map((t) => supabase.from(t).select('id', { count: 'exact', head: true })),
+  ]);
+
+  const allRankings = [...(ranksPage1.data || []), ...(ranksPage2.data || [])];
+
+  const tableCounts = {};
+  tables.forEach((t, idx) => {
+    tableCounts[t] = countResults[idx]?.count ?? 0;
+  });
+
+  return computeAnalyticsBundle({
+    competitors: compsRes.data || [],
+    snapshots: snapsRes.data || [],
+    products: prodsRes.data || [],
+    brochureChunks: chunksRes.data || [],
+    news: newsRes.data || [],
+    serpKeywords: kwsRes.data || [],
+    serpRankings: allRankings,
+    battleCards: cardsRes.data || [],
+    webAudit: readJsonSafe(WEB_BENCHMARK_PATH, null),
+    trancoTraffic: readJsonSafe(TRANCO_TRAFFIC_PATH, null),
+    siteTraffic: readJsonSafe(SITE_TRAFFIC_PATH, { totalVisits: 0, pageViews: {}, dailyVisits: {} }),
+    tableCounts,
+  });
+}
+
+async function getDashboardData(forceRefresh = false) {
+  const now = Date.now();
+  if (!forceRefresh && cacheEntry.data) {
+    if (now - cacheEntry.ts >= CACHE_TTL_MS && !cacheEntry.refreshing) {
+      cacheEntry.refreshing = fetchLiveSupabaseData()
+        .then((fresh) => {
+          cacheEntry = { ts: Date.now(), data: fresh, refreshing: null };
+        })
+        .catch(() => {
+          cacheEntry.refreshing = null;
+        });
+    }
+    return cacheEntry.data;
+  }
+  const data = await fetchLiveSupabaseData();
+  cacheEntry = { ts: Date.now(), data, refreshing: null };
+  return data;
+}
+
+function buildSimplePdfBuffer(title, subtitle, sections) {
+  const clean = (s) =>
+    String(s || '')
+      .replace(/[^\x20-\x7E]/g, '-')
+      .replace(/\\/g, '\\\\')
+      .replace(/\(/g, '\\(')
+      .replace(/\)/g, '\\)');
+
+  const lines = [{ size: 15, bold: true, text: title }, { size: 10, bold: false, text: subtitle }, { size: 10, bold: false, text: '-'.repeat(82) }];
+  for (const [heading, bullets] of sections) {
+    lines.push({ size: 12, bold: true, text: '' });
+    lines.push({ size: 12, bold: true, text: heading });
+    for (const b of bullets || ['No items yet.']) {
+      const text = String(b || '');
+      for (let i = 0; i < text.length; i += 88) {
+        lines.push({ size: 10, bold: false, text: `${i === 0 ? '* ' : '  '}${text.slice(i, i + 88)}` });
+      }
+    }
+  }
+
+  const streamCmds = ['BT'];
+  let y = 755;
+  for (const ln of lines) {
+    if (y < 48) break;
+    if (ln.text) {
+      streamCmds.push(`${ln.bold ? '/F2' : '/F1'} ${ln.size} Tf 1 0 0 1 45 ${y} Tm (${clean(ln.text)}) Tj`);
+    }
+    y -= ln.size >= 14 ? 20 : (ln.bold ? 15 : 13);
+  }
+  streamCmds.push('ET');
+  const streamStr = streamCmds.join('\n');
+
+  const objects = [
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>',
+    '<< /Type /Pages /Kids [4 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 3 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R /F2 2 0 R >> >> /Contents 5 0 R >>',
+    `<< /Length ${Buffer.byteLength(streamStr, 'latin1')} >>\nstream\n${streamStr}\nendstream`,
+    '<< /Type /Catalog /Pages 3 0 R >>',
+  ];
+
+  let out = '%PDF-1.4\n';
+  const offsets = [0];
+  objects.forEach((body, idx) => {
+    offsets.push(Buffer.byteLength(out, 'latin1'));
+    out += `${idx + 1} 0 obj\n${body}\nendobj\n`;
+  });
+  const xrefPos = Buffer.byteLength(out, 'latin1');
+  out += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  for (let i = 1; i < offsets.length; i++) {
+    out += `${String(offsets[i]).padStart(10, '0')} 00000 n \n`;
+  }
+  out += `trailer\n<< /Size ${objects.length + 1} /Root 6 0 R >>\nstartxref\n${xrefPos}\n%%EOF\n`;
+  return Buffer.from(out, 'latin1');
+}
+
+app.get('/api/health', async (_req, res) => {
+  res.json({
+    ok: true,
+    supabaseConfigured: Boolean(supabase),
+    geminiConfigured: Boolean(genai),
+    serperConfigured: Boolean(process.env.SERPER_API_KEY),
+    serpapiConfigured: Boolean(process.env.SERPAPI_KEY),
+    gmailConfigured: Boolean(process.env.GMAIL_USER && process.env.GMAIL_APP_PASSWORD),
+    authRequired: Boolean(DASHBOARD_PASSWORD),
+  });
+});
+
+app.post('/api/auth/verify', (req, res) => {
+  if (!DASHBOARD_PASSWORD) {
+    return res.json({ authenticated: true, authRequired: false });
+  }
+  const entered = String(req.body?.password || '');
+  const a = Buffer.from(entered);
+  const b = Buffer.from(DASHBOARD_PASSWORD);
+  const valid = a.length === b.length && crypto.timingSafeEqual(a, b);
+  if (!valid) {
+    return res.status(401).json({ authenticated: false, error: 'Invalid passcode' });
+  }
+  return res.json({ authenticated: true });
+});
+
+app.get('/api/dashboard', async (req, res) => {
+  try {
+    const force = req.query.refresh === '1';
+    const data = await getDashboardData(force);
+    res.json({
+      ...data,
+      connectors: {
+        supabase: Boolean(supabase),
+        gemini: Boolean(genai),
+        serper: Boolean(process.env.SERPER_API_KEY),
+        serpapi: Boolean(process.env.SERPAPI_KEY),
+        gmail: Boolean(process.env.GMAIL_USER && process.env.GMAIL_APP_PASSWORD),
+        digestRecipients: process.env.DIGEST_RECIPIENTS || '',
+      },
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message || 'Failed to load dashboard data' });
+  }
+});
+
+async function runLiveWebSearch(question, competitorName = '') {
+  const queryText = competitorName ? `${competitorName} ${question}` : question;
+  const serperKey = (process.env.SERPER_API_KEY || '').trim();
+
+  if (serperKey) {
+    try {
+      const resp = await fetch('https://google.serper.dev/search', {
+        method: 'POST',
+        headers: {
+          'X-API-KEY': serperKey,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ q: queryText, gl: 'in', hl: 'en', num: 5 }),
+        signal: AbortSignal.timeout(6000),
+      });
+      if (resp.ok) {
+        const json = await resp.json();
+        const organic = Array.isArray(json.organic) ? json.organic : [];
+        if (organic.length > 0) {
+          return organic.slice(0, 5).map((item) => ({
+            title: String(item.title || ''),
+            url: String(item.link || ''),
+            snippet: String(item.snippet || ''),
+            source: 'Google India Search',
+          }));
+        }
+      }
+    } catch {
+      // Fall through to unlimited Google News India RSS fallback
+    }
+  }
+
+  try {
+    const rssUrl = `https://news.google.com/rss/search?q=${encodeURIComponent(queryText)}&hl=en-IN&gl=IN&ceid=IN:en`;
+    const rssResp = await fetch(rssUrl, { signal: AbortSignal.timeout(6000) });
+    if (rssResp.ok) {
+      const xml = await rssResp.text();
+      const items = [...xml.matchAll(/<item>([\s\S]*?)<\/item>/g)].slice(0, 5);
+      return items.map((m) => {
+        const block = m[1];
+        const title = (block.match(/<title><!\[CDATA\[(.*?)\]\]><\/title>|<title>(.*?)<\/title>/) || [])[1]
+          || (block.match(/<title>(.*?)<\/title>/) || [])[1]
+          || '';
+        const link = (block.match(/<link>(.*?)<\/link>/) || [])[1] || '';
+        const pub = (block.match(/<pubDate>(.*?)<\/pubDate>/) || [])[1] || '';
+        return {
+          title: title.replace(/<[^>]+>/g, '').trim(),
+          url: link.trim(),
+          snippet: pub ? `Published ${pub}` : 'Google News India RSS',
+          source: 'Google News RSS',
+        };
+      }).filter((x) => x.title && x.url);
+    }
+  } catch {
+    // Ignore fallback failure
+  }
+  return [];
+}
+
+async function generateContentWithRetry(params, maxAttempts = 3) {
+  let lastErr;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      return await genai.models.generateContent(params);
+    } catch (err) {
+      lastErr = err;
+      const msg = String(err?.message || '');
+      const retryable = msg.includes('503') || msg.includes('UNAVAILABLE') || msg.includes('429');
+      if (!retryable || attempt >= maxAttempts) throw err;
+      await new Promise((r) => setTimeout(r, 1200 * attempt));
+    }
+  }
+  throw lastErr;
+}
+
+app.post('/api/copilot', async (req, res) => {
+  const started = Date.now();
+  try {
+    const question = String(req.body?.question || '').trim();
+    const competitorId = req.body?.competitorId || null;
+    const useWebSearch = req.body?.useWebSearch !== false;
+    const history = Array.isArray(req.body?.history) ? req.body.history.slice(-6) : [];
+    if (!question) {
+      return res.status(400).json({ error: 'Question is required.' });
+    }
+    if (!genai || !supabase) {
+      return res.status(503).json({ error: 'GEMINI_API_KEY or Supabase is not configured.' });
+    }
+
+    const cachedBundle = cacheEntry.data;
+    const compNameHint = cachedBundle?.competitors?.find((c) => c.id === competitorId)?.name || '';
+
+    const [bundle, embRes, webResults] = await Promise.all([
+      getDashboardData(false),
+      (async () => {
+        try {
+          return await genai.models.embedContent({
+            model: 'gemini-embedding-2',
+            contents: question,
+            config: { taskType: 'RETRIEVAL_QUERY', outputDimensionality: 768 },
+          });
+        } catch {
+          return null;
+        }
+      })(),
+      useWebSearch ? runLiveWebSearch(question, compNameHint) : Promise.resolve([]),
+    ]);
+    let chunks = [];
+
+    if ((bundle.tableCounts?.brochure_chunks || 0) > 0 && embRes?.embeddings?.[0]?.values) {
+      const vector = embRes.embeddings[0].values;
+      const rpcParams = { query_embedding: vector, match_count: 4 };
+      if (competitorId) rpcParams.filter_competitor_id = competitorId;
+      const { data: matched } = await supabase.rpc('match_brochure_chunks', rpcParams);
+      chunks = matched || [];
+    }
+
+    const qTokens = question.toLowerCase().split(/[^a-z0-9]+/).filter((t) => t.length >= 3);
+    const compNameMap = new Map((bundle.competitors || []).map((c) => [c.id, c.name]));
+
+    const relevantProducts = (bundle.products || [])
+      .filter((p) => {
+        if (competitorId && p.competitor_id !== competitorId) return false;
+        const text = `${compNameMap.get(p.competitor_id) || ''} ${p.model_name} ${p.category} ${p.battery_type || ''}`.toLowerCase();
+        return competitorId || qTokens.some((tok) => text.includes(tok));
+      })
+      .slice(0, 12)
+      .map((p) => `${compNameMap.get(p.competitor_id) || 'OEM'} | ${p.model_name} | ${p.category} | Cap:${p.capacity_kg ?? '-'}kg | Lift:${p.lift_height_mm ?? '-'}mm | Batt:${p.battery_type || '-'}`);
+
+    const relevantSerps = (bundle.seo?.latestRankings || [])
+      .filter((r) => qTokens.some((tok) => `${r.keyword} ${r.domain} ${r.bucket}`.toLowerCase().includes(tok)))
+      .slice(0, 12)
+      .map((r) => `"${r.keyword}" -> #${r.position} ${r.domain}`);
+
+    const topCompetitors = bundle.scoreboard
+      .slice(0, 10)
+      .map((c) => `#${c.overallRank} ${c.name} (Vis:${c.visibilityScore}, Prods:${c.productsTracked}, Top10:${c.serpTop10})`)
+      .join('; ');
+    const recentHeadlines = bundle.news
+      .filter((n) => !competitorId || n.competitorId === competitorId)
+      .slice(0, 6)
+      .map((n) => `[${n.competitor} | ${n.date}] ${n.title}`)
+      .join(' | ');
+    const topGaps = bundle.seo.keywordGaps.slice(0, 6).map((g) => `"${g.keyword}" (${g.competitor} #${g.competitorPos})`).join(', ');
+    const brochureCtx = chunks
+      .map((c, idx) => `[B${idx + 1}] ${c.competitor_name} (${c.source_url}): ${String(c.chunk_text || '').slice(0, 480)}`)
+      .join('\n\n');
+    const webCtx = (webResults || [])
+      .map((w, idx) => `[W${idx + 1}] ${w.title} (${w.url}) — ${w.snippet}`)
+      .join('\n');
+    const historyCtx = history
+      .map((m) => `${m.role === 'user' ? 'User' : 'Assistant'}: ${String(m.content || '').slice(0, 320)}`)
+      .join('\n');
+    const auditCtx = bundle.webAudit?.improvements
+      ? `WEBSITE UX IMPROVEMENTS BENCHMARK: ${bundle.webAudit.improvements.map((i) => `${i.priority} ${i.area} (${i.benchmark})`).join(' | ')}`
+      : '';
+    const trancoCtx = bundle.trancoTraffic?.domains
+      ? `TRANCO GLOBAL TRAFFIC RANKS: ${bundle.trancoTraffic.domains.filter((d) => d.latestRank).map((d) => `${d.domain}:#${d.latestRank}`).join(', ')}`
+      : '';
+
+    const prompt = [
+      'You are the Godrej MHE Competitive Intelligence Copilot in India.',
+      'STRICT ACCURACY & PUBLIC-DATA RULES:',
+      '1) Ground every claim ONLY in the verified Supabase context, PDF brochure excerpts [B#], and live Google India web search results [W#] below.',
+      '2) Quote exact model names, capacities, SERP ranks, traffic ranks, and figures directly from context. Never fabricate confidential Godrej pricing or bids.',
+      '3) Give a COMPLETE, well-structured answer addressing every part of the user question. If a specific figure is absent from both Supabase and Web Search, explicitly say what is missing.',
+      `LIVE SUPABASE KPIs: Competitors=${bundle.kpis.totalCompetitors}, Products=${bundle.kpis.productsTracked}, SERP Rankings=${bundle.kpis.serpRankingsCount}, News=${bundle.news.length}.`,
+      `ALL COMPETITOR RANKINGS: ${bundle.scoreboard.map((c) => `#${c.overallRank} ${c.name} (Vis:${c.visibilityScore}, Prods:${c.productsTracked}, Top10:${c.serpTop10})`).join('; ')}`,
+      relevantProducts.length ? `MATCHED PRODUCT SPECS:\n${relevantProducts.join('\n')}` : '',
+      relevantSerps.length ? `MATCHED GOOGLE INDIA SERP RANKINGS:\n${relevantSerps.join('\n')}` : '',
+      `TOP INDIA SERP GAPS: ${topGaps || 'None yet'}`,
+      `RECENT NEWS: ${recentHeadlines || 'None yet'}`,
+      trancoCtx,
+      auditCtx,
+      brochureCtx ? `PDF BROCHURE EXCERPTS:\n${brochureCtx}` : '',
+      webCtx ? `LIVE WEB SEARCH RESULTS (INDIA):\n${webCtx}` : 'Live web search disabled or returned no results.',
+      historyCtx ? `RECENT CONVERSATION:\n${historyCtx}` : '',
+      `USER QUESTION: ${question}`,
+      'Answer completely with crisp headings/bullets. Cite [B1]/[B2] for brochures and [W1]/[W2] for live web search sources.',
+    ].filter(Boolean).join('\n\n');
+
+    const genRes = await generateContentWithRetry({
+      model: 'gemini-3.5-flash-lite',
+      contents: prompt,
+      config: { temperature: 0.1, maxOutputTokens: 900 },
+    });
+
+    res.json({
+      answer: (genRes.text || '').trim(),
+      citations: chunks.map((c) => ({
+        competitor: c.competitor_name,
+        sourceUrl: c.source_url,
+        similarity: Number((c.similarity || 0).toFixed(3)),
+        excerpt: String(c.chunk_text || '').slice(0, 220),
+      })),
+      webSources: webResults || [],
+      model: 'gemini-3.5-flash-lite',
+      latencyMs: Date.now() - started,
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message || 'Copilot request failed' });
+  }
+});
+
+app.get('/api/export/pdf', async (_req, res) => {
+  try {
+    const data = await getDashboardData(false);
+    const pdf = buildSimplePdfBuffer(
+      'Godrej MHE Competitor Intelligence — Executive Summary',
+      `Generated ${new Date().toISOString().slice(0, 10)} | Public-Data Report`,
+      [
+        [
+          'Live KPIs',
+          [
+            `Competitors Tracked: ${data.kpis.totalCompetitors}`,
+            `Products Extracted: ${data.kpis.productsTracked}`,
+            `Godrej SEO Visibility: ${data.kpis.godrejSeoVisibility}/100`,
+            `SERP Rankings Logged: ${data.kpis.serpRankingsCount}`,
+          ],
+        ],
+        [
+          'Top Ranked Competitors',
+          data.scoreboard.slice(0, 8).map((r) => `#${r.overallRank} ${r.name} — Composite ${r.compositeScore} (Vis ${r.visibilityScore})`),
+        ],
+        [
+          'Top India SERP Gaps',
+          data.seo.keywordGaps.slice(0, 8).map((g) => `"${g.keyword}" (${g.competitor} #${g.competitorPos})`),
+        ],
+      ]
+    );
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', 'attachment; filename="godrej_mhe_executive_summary.pdf"');
+    res.send(pdf);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/export/battlecard-pdf', (req, res) => {
+  const { competitorName = 'Competitor', tier = 1, strengths = [], weaknesses = [], objections = '', strategy = '', offlineNotes = '' } = req.body || {};
+  const pdf = buildSimplePdfBuffer(
+    `Godrej MHE Battle Card: ${competitorName}`,
+    `Tier ${tier} | Public-Data Draft (Add Internal Pricing Offline)`,
+    [
+      ['Key Strengths', strengths.length ? strengths : ['No strengths data']],
+      ['Competitor Weaknesses', weaknesses.length ? weaknesses : ['No weaknesses data']],
+      ['Common Objections', [objections || 'No objection scripts yet']],
+      ['Recommended Approach', [strategy || 'No winning strategy yet']],
+      ['Offline Commercial Notes', [offlineNotes || 'Add internal pricing offline before bid']],
+    ]
+  );
+  res.setHeader('Content-Type', 'application/pdf');
+  res.setHeader('Content-Disposition', `attachment; filename="battlecard_${competitorName.replace(/[^a-z0-9]+/gi, '_')}.pdf"`);
+  res.send(pdf);
+});
+
+app.get('/api/export/csv', async (_req, res) => {
+  try {
+    const data = await getDashboardData(false);
+    const headers = ['Rank', 'Competitor', 'Tier', 'Domain', 'Composite Score', 'Visibility Score', 'Growth Score', 'Threat Score', 'SERP Top 10', 'Products', 'News 30d'];
+    const lines = [headers.join(',')];
+    for (const r of data.scoreboard) {
+      lines.push([
+        r.overallRank,
+        `"${String(r.name).replace(/"/g, '""')}"`,
+        `"${r.tierLabel}"`,
+        r.domain,
+        r.compositeScore,
+        r.visibilityScore,
+        r.growthScore,
+        r.threatScore,
+        r.serpTop10,
+        r.productsTracked,
+        r.news30d,
+      ].join(','));
+    }
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="godrej_mhe_scoreboard.csv"');
+    res.send(lines.join('\n'));
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Safe same-origin proxy with in-memory cache for public competitor product images
+const imageCache = new Map();
+
+app.get('/api/image-proxy', async (req, res) => {
+  try {
+    const rawUrl = String(req.query.url || '').trim();
+    const parsed = new URL(rawUrl);
+    if (!['http:', 'https:'].includes(parsed.protocol)) {
+      return res.status(400).send('Invalid protocol');
+    }
+    const host = parsed.hostname.toLowerCase();
+    if (host === 'localhost' || host === '127.0.0.1' || host.startsWith('10.') || host.startsWith('192.168.') || host.startsWith('169.254.')) {
+      return res.status(403).send('Blocked host');
+    }
+    const cacheKey = parsed.toString();
+    if (imageCache.has(cacheKey)) {
+      const cached = imageCache.get(cacheKey);
+      res.setHeader('Content-Type', cached.ctype);
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      return res.send(cached.buf);
+    }
+    const upstream = await fetch(cacheKey, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0.0.0 Safari/537.36',
+        Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
+      },
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!upstream.ok) {
+      return res.status(upstream.status).send('Image unavailable');
+    }
+    const ctype = upstream.headers.get('content-type') || '';
+    if (!ctype.toLowerCase().startsWith('image/')) {
+      return res.status(415).send('Not an image');
+    }
+    const buf = Buffer.from(await upstream.arrayBuffer());
+    if (buf.length > 5 * 1024 * 1024) {
+      return res.status(413).send('Image too large');
+    }
+    if (imageCache.size >= 120) {
+      imageCache.clear();
+    }
+    imageCache.set(cacheKey, { ctype, buf });
+    res.setHeader('Content-Type', ctype);
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    return res.send(buf);
+  } catch {
+    return res.status(502).send('Image proxy failed');
+  }
+});
+
+app.post('/api/traffic/track', (req, res) => {
+  const pageId = String(req.body?.pageId || 'overview').slice(0, 40);
+  const referrer = String(req.body?.referrer || req.headers.referer || 'direct');
+  const updated = recordSitePageView(pageId, referrer);
+  if (cacheEntry.data && updated) {
+    cacheEntry.data.siteTraffic = updated;
+  }
+  res.json({ ok: true, siteTraffic: updated });
+});
+
+app.post('/api/news/refresh', async (_req, res) => {
+  try {
+    if (!supabase) return res.status(503).json({ error: 'Supabase not configured' });
+    const { data: comps } = await supabase.from('competitors').select('id,name,urls_json').eq('active', true);
+    const { data: existingRows } = await supabase.from('news_events').select('url').limit(1000);
+    const seenUrls = new Set((existingRows || []).map((r) => r.url));
+
+    const queries = [
+      { compName: 'Godrej Material Handling', q: 'Godrej Material Handling forklift intralogistics India' },
+      { compName: 'Toyota Material Handling India', q: 'Toyota Material Handling India forklift warehouse' },
+      { compName: 'Jungheinrich India', q: 'Jungheinrich India forklift warehouse automation' },
+      { compName: 'Hyundai Material Handling', q: 'Hyundai forklift material handling India' },
+      { compName: 'KION Group (Linde / Dematic / STILL / Baoli)', q: 'Linde KION forklift warehouse India' },
+      { compName: null, q: 'India electric forklift warehouse intralogistics GeM tender' },
+    ];
+
+    const compByName = new Map((comps || []).map((c) => [c.name, c.id]));
+    const toInsert = [];
+
+    await Promise.all(queries.map(async ({ compName, q }) => {
+      try {
+        const rssUrl = `https://news.google.com/rss/search?q=${encodeURIComponent(q)}&hl=en-IN&gl=IN&ceid=IN:en`;
+        const resp = await fetch(rssUrl, { signal: AbortSignal.timeout(7000) });
+        if (!resp.ok) return;
+        const xml = await resp.text();
+        const items = [...xml.matchAll(/<item>([\s\S]*?)<\/item>/g)].slice(0, 6);
+        for (const m of items) {
+          const block = m[1];
+          const title = ((block.match(/<title><!\[CDATA\[(.*?)\]\]><\/title>/) || block.match(/<title>(.*?)<\/title>/))?.[1] || '').replace(/<[^>]+>/g, '').trim();
+          const url = (block.match(/<link>(.*?)<\/link>/)?.[1] || '').trim();
+          const pubRaw = (block.match(/<pubDate>(.*?)<\/pubDate>/)?.[1] || '').trim();
+          const source = ((block.match(/<source[^>]*>(.*?)<\/source>/)?.[1] || 'Google News India')).replace(/<[^>]+>/g, '').trim();
+          if (!title || !url || seenUrls.has(url)) continue;
+          seenUrls.add(url);
+          const pubDate = pubRaw ? new Date(pubRaw) : new Date();
+          const publishedAt = Number.isNaN(pubDate.getTime()) ? new Date().toISOString() : pubDate.toISOString();
+          const low = title.toLowerCase();
+          const category = /launch|unveil|new model|electric|lithium/i.test(low)
+            ? 'Product Launch'
+            : (/plant|factory|facility|expand|capex|center/i.test(low)
+              ? 'Facility/Capex'
+              : (/partner|deal|order|acquire|tender/i.test(low) ? 'Partnership/Deal' : 'General'));
+          toInsert.push({
+            competitor_id: compName ? (compByName.get(compName) || null) : null,
+            title,
+            source_name: source,
+            url,
+            published_at: publishedAt,
+            category,
+            ai_summary: `${title} (${source}) — Real-time Google News India feed.`,
+          });
+        }
+      } catch {
+        // Continue other queries cleanly
+      }
+    }));
+
+    if (toInsert.length > 0) {
+      await supabase.from('news_events').insert(toInsert);
+    }
+    const fresh = await getDashboardData(true);
+    res.json({ ok: true, added: toInsert.length, totalNews: fresh.news.length });
+  } catch (err) {
+    res.status(500).json({ error: err.message || 'Live news refresh failed' });
+  }
+});
+
+// Serve screenshots and built React frontend if present
+const screenshotsDir = path.resolve(__dirname, '../web/public/screenshots');
+if (fs.existsSync(screenshotsDir)) {
+  app.use('/screenshots', express.static(screenshotsDir));
+}
+const distDir = path.resolve(__dirname, '../web/dist');
+if (fs.existsSync(distDir)) {
+  app.use(express.static(distDir));
+  app.get('*', (_req, res) => {
+    res.sendFile(path.join(distDir, 'index.html'));
+  });
+}
+
+app.listen(PORT, () => {
+  console.log(`Godrej MHE API Server listening on http://localhost:${PORT}`);
+  getDashboardData(false).catch(() => {});
+});

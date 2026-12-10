@@ -1,0 +1,345 @@
+{
+  "competitors": [
+    {
+      "name": "Godrej Material Handling",
+      "tier": 0,
+      "domain": "godrejenterprises.com",
+      "active": true,
+      "urls_json": {
+        "product_urls": [
+          "https://www.godrejenterprises.com/intralogistics/material-handling-equipment/forklifts-and-warehouse-trucks/electric-counterbalance-forklifts",
+          "https://www.godrejenterprises.com/intralogistics/material-handling-equipment/forklifts-and-warehouse-trucks/diesel-counterbalance-forklifts",
+          "https://www.godrejenterprises.com/intralogistics/material-handling-equipment/forklifts-and-warehouse-trucks/reach-truck",
+          "https://www.godrejenterprises.com/intralogistics/material-handling-equipment/forklifts-and-warehouse-trucks/electric-stackers",
+          "https://www.godrejenterprises.com/intralogistics/material-handling-equipment/forklifts-and-warehouse-trucks/battery-operated-pallet-trucks",
+          "https://www.godrejenterprises.com/intralogistics/material-handling-equipment/forklifts-and-warehouse-trucks/electric-counterbalance-forklifts/p/godrej-uno-4-wheel-electric-forklift-1-5-tonne",
+          "https://www.godrejenterprises.com/intralogistics/material-handling-equipment/forklifts-and-warehouse-trucks/electric-counterbalance-forklifts/p/godrej-neo-4-wheel-electric-forklift-1-5-tonne",
+          "https://www.godrejenterprises.com/intralogistics/material-handling-equipment/forklifts-and-warehouse-trucks/electric-counterbalance-forklifts/p/godrej-bravo-3-wheel-electric-forklift-1-6-tonne",
+          "https://www.godrejenterprises.com/intralogistics/material-handling-equipment/forklifts-and-warehouse-trucks/electric-counterbalance-forklifts/p/godrej-bravo-4-wheel-electric-forklift-1-5-tonne",
+          "https://www.godrejenterprises.com/intralogistics/material-handling-equipment/forklifts-and-warehouse-trucks/electric-counterbalance-forklifts/p/godrej-bravo-4-wheel-electric-forklift-5-0-tonne",
+          "https://www.godrejenterprises.com/intralogistics/material-handling-equipment/forklifts-and-warehouse-trucks/diesel-counterbalance-forklifts/p/godrej-gx-series-diesel-forklift-5-tonne-sb-and-xb",
+          "https://www.godrejenterprises.com/intralogistics/material-handling-equipment/forklifts-and-warehouse-trucks/diesel-counterbalance-forklifts/p/godrej-g-series-diesel-forklift-8-0-tonne",
+          "https://www.godrejenterprises.com/intralogistics/material-handling-equipment/forklifts-and-warehouse-trucks/diesel-counterbalance-forklifts/p/godrej-heavy-diesel-forklift-12-0-tonne",
+          "https://www.godrejenterprises.com/intralogistics/material-handling-equipment/forklifts-and-warehouse-trucks/diesel-counterbalance-forklifts/p/godrej-heavy-diesel-forklift-16-0-tonne",
+          "https://www.godrejenterprises.com/intralogistics/material-handling-equipment/forklifts-and-warehouse-trucks/diesel-counterbalance-forklifts/p/godrej-uno-series-diesel-forklift-1-5-tonne",
+          "https://www.godrejenterprises.com/intralogistics/material-handling-equipment/forklifts-and-warehouse-trucks/reach-truck/p/godrej-pro-series-reach-truck-1-2-tonne",
+          "https://www.godrejenterprises.com/intralogistics/material-handling-equipment/forklifts-and-warehouse-trucks/reach-truck/p/godrej-hl-reach-truck-2-tonne",
+          "https://www.godrejenterprises.com/intralogistics/material-handling-equipment/forklifts-and-warehouse-trucks/reach-truck/p/godrej-double-deep-reach-truck-1-5-tonne",
+          "https://www.godrejenterprises.com/intralogistics/material-handling-equipment/forklifts-and-warehouse-trucks/electric-stackers/p/godrej-electric-stacker-1-5-tonne",
+          "https://www.godrejenterprises.com/intralogistics/material-handling-equipment/forklifts-and-warehouse-trucks/battery-operated-pallet-trucks/p/godrej-powered-pallet-truck-20-tonne",
+          "https://www.godrejenterprises.com/intralogistics/material-handling-equipment/forklifts-and-warehouse-trucks/electric-counterbalance-forklifts/p/crown-fc-5700-electric-forklift-2-0-tonne",
+          "https://www.godrejenterprises.com/intralogistics/material-handling-equipment/forklifts-and-warehouse-trucks/electric-counterbalance-forklifts/p/crown-rc-5700-series-electric-forklift-1-4-tonne",
+          "https://www.godrejenterprises.com/intralogistics/material-handling-equipment/forklifts-and-warehouse-trucks/electric-counterbalance-forklifts/p/crown-sc-6000-series-electric-forklift-1-4-tonne"
+        ],
+        "news_urls": [
+          "https://www.godrejenterprises.com/newsroom"
+        ],
+        "brochure_seed_urls": [],
+        "news_keywords": [
+          "Godrej Material Handling forklift India",
+          "Godrej Enterprises intralogistics MHE"
+        ]
+      }
+    },
+    {
+      "name": "Toyota Material Handling India",
+      "tier": 1,
+      "domain": "toyotamaterialhandlingindia.com",
+      "active": true,
+      "urls_json": {
+        "product_urls": [
+          "https://www.toyotamaterialhandlingindia.com/",
+          "https://www.toyotamaterialhandlingindia.com/products/"
+        ],
+        "news_urls": [
+          "https://www.toyotamaterialhandlingindia.com/news/"
+        ],
+        "brochure_seed_urls": [],
+        "news_keywords": [
+          "Toyota Material Handling India forklift",
+          "TMHIN warehouse equipment India"
+        ]
+      }
+    },
+    {
+      "name": "KION Group (Linde / Dematic / STILL / Baoli)",
+      "tier": 1,
+      "domain": "kiongroup.com",
+      "active": true,
+      "urls_json": {
+        "product_urls": [
+          "https://www.lindemhe.com/",
+          "https://www.dematic.com/en-in/",
+          "https://www.baolimhe.com/",
+          "https://www.still.eu/",
+          "https://www.kiongroup.com/en/"
+        ],
+        "news_urls": [
+          "https://www.kiongroup.com/en/News-Stories/Press-Releases/"
+        ],
+        "brochure_seed_urls": [],
+        "news_keywords": [
+          "KION India Pune forklift",
+          "Linde Material Handling India",
+          "Dematic India warehouse automation",
+          "Baoli forklift India",
+          "STILL forklift India"
+        ]
+      }
+    },
+    {
+      "name": "Jungheinrich India",
+      "tier": 1,
+      "domain": "jungheinrich.in",
+      "active": true,
+      "urls_json": {
+        "product_urls": [
+          "https://www.jungheinrich.in/products/new-trucks/forklift-trucks/lithium-ion-forklifts",
+          "https://www.jungheinrich.in/products/new-trucks/pallet-trucks/lithium-ion-pallet-trucks-and-stackers",
+          "https://www.jungheinrich.in/products/new-trucks/pallet-trucks/electric-pallet-stackers"
+        ],
+        "news_urls": [
+          "https://www.jungheinrich.in/about-us/news"
+        ],
+        "brochure_seed_urls": [],
+        "news_keywords": [
+          "Jungheinrich India forklift warehouse",
+          "Jungheinrich reach truck lithium ion India"
+        ]
+      }
+    },
+    {
+      "name": "Yale Material Handling",
+      "tier": 1,
+      "domain": "yale.com",
+      "active": true,
+      "urls_json": {
+        "product_urls": [
+          "https://www.yale.com/en-in/",
+          "https://emlt.in/"
+        ],
+        "news_urls": [
+          "https://www.hyster-yale.com/news"
+        ],
+        "brochure_seed_urls": [],
+        "news_keywords": [
+          "Yale forklift India ElectroMech",
+          "Yale Material Handling India"
+        ]
+      }
+    },
+    {
+      "name": "Crown Equipment",
+      "tier": 1,
+      "domain": "crown.com",
+      "active": true,
+      "urls_json": {
+        "product_urls": [
+          "https://www.crown.com/en-eu/forklifts/reach-trucks-esr.html",
+          "https://www.crown.com/en-eu/forklifts/electric-counterbalance-forklifts.html",
+          "https://www.crown.com/en-eu/forklifts/stackers.html"
+        ],
+        "news_urls": [
+          "https://www.crown.com/en-in/about-us/news-and-events.html"
+        ],
+        "brochure_seed_urls": [],
+        "news_keywords": [
+          "Crown Equipment India forklift",
+          "Crown Lift Trucks India warehouse"
+        ]
+      }
+    },
+    {
+      "name": "Mitsubishi Logisnext",
+      "tier": 2,
+      "domain": "logisnext.in",
+      "active": true,
+      "urls_json": {
+        "product_urls": [
+          "https://www.logisnextforkliftsap.com/forklifts/electric/",
+          "https://www.logisnextforkliftsap.com/forklifts/diesel/"
+        ],
+        "news_urls": [
+          "https://www.logisnext.com/en/news/"
+        ],
+        "brochure_seed_urls": [],
+        "news_keywords": [
+          "Mitsubishi Logisnext India forklift",
+          "Logisnext India warehouse equipment"
+        ]
+      }
+    },
+    {
+      "name": "Hyundai Material Handling",
+      "tier": 2,
+      "domain": "hd-hyundaice.com",
+      "active": true,
+      "urls_json": {
+        "product_urls": [
+          "https://in.hd-hyundaice.com/",
+          "https://hyundaimaterialhandling.com/"
+        ],
+        "news_urls": [
+          "https://in.hd-hyundaice.com/en/media-center/news"
+        ],
+        "brochure_seed_urls": [],
+        "news_keywords": [
+          "Hyundai Material Handling forklift India",
+          "HD Hyundai Construction Equipment forklift India"
+        ]
+      }
+    },
+    {
+      "name": "Maini Materials Movement",
+      "tier": 2,
+      "domain": "mainimaterials.com",
+      "active": true,
+      "urls_json": {
+        "product_urls": [
+          "https://www.mainimaterials.com/",
+          "https://www.mainimaterials.com/products/"
+        ],
+        "news_urls": [],
+        "brochure_seed_urls": [],
+        "news_keywords": [
+          "Maini Materials Movement India",
+          "Maini stacker pallet truck forklift"
+        ]
+      }
+    },
+    {
+      "name": "Hyster",
+      "tier": 2,
+      "domain": "hyster.com",
+      "active": true,
+      "urls_json": {
+        "product_urls": [
+          "https://www.hyster.com/en-in/",
+          "https://www.hyster.com/en-in/products/"
+        ],
+        "news_urls": [
+          "https://www.hyster-yale.com/news"
+        ],
+        "brochure_seed_urls": [],
+        "news_keywords": [
+          "Hyster forklift India",
+          "Hyster-Yale India material handling"
+        ]
+      }
+    },
+    {
+      "name": "Nilkamal Material Handling",
+      "tier": 3,
+      "domain": "nilkamalmaterialhandling.com",
+      "active": true,
+      "urls_json": {
+        "product_urls": [
+          "https://nilkamalmaterialhandling.com/",
+          "https://nilkamalmaterialhandling.com/collections/material-handling-equipment"
+        ],
+        "news_urls": [],
+        "brochure_seed_urls": [],
+        "news_keywords": [
+          "Nilkamal Material Handling stacker pallet truck",
+          "Nilkamal racking warehouse India"
+        ]
+      }
+    },
+    {
+      "name": "Voltas Material Handling (KION India / OM)",
+      "tier": 3,
+      "domain": "om-mh.com",
+      "active": true,
+      "urls_json": {
+        "product_urls": [
+          "https://om-mh.com/products/electric-forklifts/",
+          "https://om-mh.com/products/diesel-forklift/",
+          "https://om-mh.com/products/warehouse-equipment/"
+        ],
+        "news_urls": [],
+        "brochure_seed_urls": [],
+        "news_keywords": [
+          "Voltas Material Handling forklift India",
+          "OM Voltas KION India forklift"
+        ]
+      }
+    },
+    {
+      "name": "Bobcat / Doosan Material Handling",
+      "tier": 3,
+      "domain": "bobcat.com",
+      "active": true,
+      "urls_json": {
+        "product_urls": [
+          "https://www.bobcat.com/in/en/equipment/electric-forklifts",
+          "https://www.bobcat.com/in/en/equipment/diesel-forklifts",
+          "https://www.bobcat.com/in/en/equipment/warehouse-equipment"
+        ],
+        "news_urls": [
+          "https://www.bobcat.com/in/en/company/news"
+        ],
+        "brochure_seed_urls": [],
+        "news_keywords": [
+          "Bobcat forklift India",
+          "Doosan Material Handling India"
+        ]
+      }
+    },
+    {
+      "name": "Komatsu Forklift",
+      "tier": 3,
+      "domain": "komatsuindia.in",
+      "active": true,
+      "urls_json": {
+        "product_urls": [
+          "https://www.komatsuindia.in/",
+          "https://www.komatsu.com/en/products/forklift-trucks/"
+        ],
+        "news_urls": [],
+        "brochure_seed_urls": [],
+        "news_keywords": [
+          "Komatsu forklift India",
+          "Komatsu material handling India"
+        ]
+      }
+    },
+    {
+      "name": "Hangcha Forklift",
+      "tier": 3,
+      "domain": "hcforklift.com",
+      "active": true,
+      "urls_json": {
+        "product_urls": [
+          "https://www.hcforklift.com/",
+          "https://hncforklift.com/"
+        ],
+        "news_urls": [
+          "https://www.hcforklift.com/news"
+        ],
+        "brochure_seed_urls": [],
+        "news_keywords": [
+          "Hangcha forklift India",
+          "Hangcha lithium forklift India"
+        ]
+      }
+    },
+    {
+      "name": "Anhui Heli",
+      "tier": 3,
+      "domain": "helichina.net",
+      "active": true,
+      "urls_json": {
+        "product_urls": [
+          "https://www.helichina.net/",
+          "https://www.liftrucks.in/"
+        ],
+        "news_urls": [],
+        "brochure_seed_urls": [],
+        "news_keywords": [
+          "Heli forklift India",
+          "Anhui Heli material handling India"
+        ]
+      }
+    }
+  ]
+}

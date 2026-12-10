@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+env/
+
+# Environment & Secrets (NEVER commit secrets)
+.env
+.env.*
+!.env.example
+.streamlit/secrets.toml
+
+# Local logs / temporary PDFs
+*.log
+tmp/
+downloads/
+
+# Node.js / Vite build artifacts & local telemetry
+node_modules/
+server/node_modules/
+web/node_modules/
+web/dist/
+data/site_traffic.json

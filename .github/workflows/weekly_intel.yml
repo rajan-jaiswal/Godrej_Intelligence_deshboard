@@ -1,0 +1,94 @@
+name: Weekly MHE Competitor Intelligence (Mon & Thu)
+
+on:
+  schedule:
+    # 01:30 UTC = 07:00 IST every Monday (1) and Thursday (4) -> prevents Supabase 7-day pause
+    - cron: "30 1 * * 1,4"
+  workflow_dispatch:
+    inputs:
+      run_monday_reports:
+        description: "Force battle cards + Monday email digest"
+        required: false
+        default: "false"
+        type: choice
+        options:
+          - "false"
+          - "true"
+
+permissions:
+  contents: read
+
+jobs:
+  intel-pipeline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+
+    env:
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+      SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      GMAIL_USER: ${{ secrets.GMAIL_USER }}
+      GMAIL_SENDER: ${{ secrets.GMAIL_SENDER }}
+      GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+      DIGEST_RECIPIENTS: ${{ secrets.DIGEST_RECIPIENTS }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install Python pipeline dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-pipeline.txt
+
+      - name: Cache Playwright Chromium binaries
+        id: playwright-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-${{ hashFiles('requirements-pipeline.txt') }}
+
+      - name: Install Playwright Chromium & system dependencies
+        run: |
+          if [ "${{ steps.playwright-cache.outputs.cache-hit }}" != "true" ]; then
+            playwright install chromium
+          fi
+          playwright install-deps chromium
+
+      - name: Run website & PDF brochure crawler (SHA-256 diff gated)
+        run: python -m src.pipelines.crawl_sites
+
+      - name: Enrich official product images
+        run: python -m src.pipelines.enrich_product_images
+
+      - name: Run India Google News RSS monitor
+        run: python -m src.pipelines.fetch_news
+
+      - name: Determine if Monday executive reports should run
+        id: check-monday
+        run: |
+          DAY_OF_WEEK=$(date -u +%u)
+          if [ "$DAY_OF_WEEK" = "1" ] || [ "${{ github.event.inputs.run_monday_reports }}" = "true" ]; then
+            echo "run_reports=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run_reports=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Refresh comparative website UX audit & screenshots (Mondays)
+        if: steps.check-monday.outputs.run_reports == 'true'
+        run: python -m src.pipelines.audit_websites
+
+      - name: Generate Tier 1 Battle Cards (Mondays only)
+        if: steps.check-monday.outputs.run_reports == 'true'
+        run: python -m src.pipelines.generate_battlecards
+
+      - name: Send Monday Morning HTML Digest (Mondays only)
+        if: steps.check-monday.outputs.run_reports == 'true'
+        run: python -m src.pipelines.send_digest

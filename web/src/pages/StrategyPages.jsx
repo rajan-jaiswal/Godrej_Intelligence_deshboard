@@ -12,6 +12,12 @@ import {
 } from 'recharts';
 import { Badge, Card, CompanyAvatar, EmptyState, ExternalLinkPill, GuardrailBanner } from '../components/UiKit.jsx';
 
+function toProxiedImageUrl(src) {
+  if (!src) return '';
+  if (src.startsWith('/')) return src;
+  return `/api/image-proxy?url=${encodeURIComponent(src)}`;
+}
+
 function ProductImage({ src, alt, className = 'max-h-32 w-auto object-contain rounded', compact = false }) {
   const [failed, setFailed] = useState(false);
   const proxied = toProxiedImageUrl(src);

@@ -49,7 +49,9 @@ export function OverviewPage({ data, onNavigate }) {
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900 tracking-tight">Good morning, Rajan</h1>
+          <h1 className="text-2xl font-bold text-slate-900 tracking-tight">
+            {new Date().getHours() < 12 ? 'Good morning' : new Date().getHours() < 17 ? 'Good afternoon' : 'Good evening'}, Rajan
+          </h1>
           <p className="text-xs text-slate-500 mt-0.5">
             Here&apos;s what&apos;s happening across the India &amp; global MHE competitive landscape.
           </p>

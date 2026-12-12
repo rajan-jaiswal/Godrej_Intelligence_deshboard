@@ -28,6 +28,27 @@ import { TrafficPage, SeoPage, NewsPage, HiringPage } from './pages/MarketSignal
 import { ProductComparisonPage, MarketSwotPage, BattleCardsPage, OpportunityPage, TenderPage } from './pages/StrategyPages.jsx';
 import { CopilotPage, AlertsPage, AdminPage, WebsiteImprovementsPage } from './pages/CopilotAdminPages.jsx';
 
+class PageErrorBoundary extends React.Component {
+  constructor(props) {
+    super(props);
+    this.state = { error: null };
+  }
+  static getDerivedStateFromError(error) {
+    return { error };
+  }
+  render() {
+    if (this.state.error) {
+      return (
+        <div className="bg-rose-50 border border-rose-200 text-rose-800 p-4 rounded-xl text-xs space-y-2">
+          <div className="font-bold">Unable to render this view cleanly</div>
+          <div>{String(this.state.error?.message || this.state.error)}</div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 const NAV_ITEMS = [
   { id: 'overview', num: '01', label: 'Executive Overview', icon: LayoutDashboard },
   { id: 'landscape', num: '02', label: 'Competitor Landscape', icon: BarChart3 },
@@ -316,7 +337,9 @@ export default function App() {
         </header>
 
         <main className="flex-1 p-4 lg:p-6 max-w-[1440px] w-full mx-auto">
-          {renderPage()}
+          <PageErrorBoundary key={activePage}>
+            {renderPage()}
+          </PageErrorBoundary>
         </main>
       </div>
     </div>

@@ -39,6 +39,12 @@ DEFAULT_CONFIG_PATH = Path("config/competitors.json")
 MAX_PDF_BYTES = 25 * 1024 * 1024  # 25 MB safety ceiling
 PDF_HREF_RE = re.compile(r'href=["\']([^"\']+\.pdf(?:\?[^"\']*)?)["\']', re.IGNORECASE)
 WHITESPACE_RE = re.compile(r"\s+")
+BAD_PDF_TERMS = (
+    "sustainability", "csr", "cs_rpolicy", "privacy", "cookie", "ccpa",
+    "annual-report", "quarterly-statement", "chorus-call", "corporate-presentation",
+    "iso-14001", "iso-45001", "iso-9001", "ims-policy", "dummy.pdf",
+    "website_content", "decostar", "customer-results", "irpocket", "policy",
+)
 
 
 def normalize_and_hash(text: str) -> str:
@@ -90,6 +96,9 @@ def extract_pdf_links(html: str, base_url: str, max_links: int = 5) -> list[str]
     for raw_href in PDF_HREF_RE.findall(html):
         abs_url = urljoin(base_url, raw_href.strip())
         parsed = urlparse(abs_url)
+        lower = abs_url.lower()
+        if any(bad in lower for bad in BAD_PDF_TERMS):
+            continue
         if parsed.scheme in ("http", "https") and abs_url not in seen:
             seen.add(abs_url)
             results.append(abs_url)

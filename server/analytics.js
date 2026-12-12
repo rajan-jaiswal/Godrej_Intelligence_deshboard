@@ -79,6 +79,18 @@ export function enrichNews(news = [], competitors = []) {
   });
 }
 
+const BAD_PDF_TERMS = [
+  'sustainability', 'csr', 'cs_rpolicy', 'privacy', 'cookie', 'ccpa',
+  'annual-report', 'quarterly-statement', 'chorus-call', 'corporate-presentation',
+  'iso-14001', 'iso-45001', 'iso-9001', 'ims-policy', 'dummy.pdf',
+  'website_content', 'decostar', 'customer-results', 'irpocket', 'policy',
+];
+
+function isGenuineProductPdf(url) {
+  const low = String(url || '').toLowerCase();
+  return low.includes('.pdf') && !BAD_PDF_TERMS.some((t) => low.includes(t));
+}
+
 export function computeAnalyticsBundle(raw) {
   const {
     competitors = [],
@@ -93,6 +105,7 @@ export function computeAnalyticsBundle(raw) {
     webAudit = null,
     trancoTraffic = null,
     siteTraffic = null,
+    liveTenders = [],
   } = raw;
 
   const compById = new Map(competitors.map((c) => [c.id, c]));
@@ -391,16 +404,19 @@ export function computeAnalyticsBundle(raw) {
     };
   });
 
-  // 7. Public Tenders
+  // 7. Public Tenders (exclude noisy social links like facebook/instagram)
+  const NOISE_TENDER_DOMAINS = ['facebook.com', 'instagram.com', 'youtube.com', 'linkedin.com', 'twitter.com', 'x.com'];
   const tenderKeywords = serpKeywords.filter((k) => String(k.bucket || '').toLowerCase() === 'tenders');
   const tenderKwIds = new Set(tenderKeywords.map((k) => k.id));
   const tenderRankings = latestSerp
     .filter((r) => tenderKwIds.has(r.keyword_id) && Number(r.position) <= 10)
+    .filter((r) => !NOISE_TENDER_DOMAINS.some((nd) => normDomain(r.domain).includes(nd)))
     .map((r) => ({
       keyword: kwById.get(r.keyword_id)?.keyword || '',
       position: Number(r.position),
       domain: normDomain(r.domain),
       title: r.title || '',
+      date: String(r.checked_at || '').slice(0, 10),
       url: r.url || '',
     }));
   const tenderNews = enrichedNews.filter((n) => n.signalBucket === 'Tender');
@@ -434,18 +450,18 @@ export function computeAnalyticsBundle(raw) {
   const weeklyChanges = snapshots.filter((s) => s.detected_change && (s.crawled_at || '') >= weekCutoff).length;
   const weeklyNews = enrichedNews.filter((n) => n.date >= weekCutoff.slice(0, 10)).length;
 
-  // 8b. Brochures & Brand-Level Product Competitive Matrix
+  // 8b. Genuine Product Brochures & Top-5 Product Competitive Matrix (strictly no random fallback brochures)
   const brochuresByComp = new Map();
   for (const ch of brochureChunks) {
     const cid = ch.competitor_id;
-    if (!cid) continue;
+    const url = ch.source_url || '';
+    if (!cid || !isGenuineProductPdf(url)) continue;
     if (!brochuresByComp.has(cid)) brochuresByComp.set(cid, new Map());
     const bm = brochuresByComp.get(cid);
-    const url = ch.source_url || '';
-    if (url && !bm.has(url)) {
+    if (!bm.has(url)) {
       bm.set(url, {
         sourceUrl: url,
-        title: url.split('/').pop()?.split('?')[0] || 'Brochure PDF',
+        title: url.split('/').pop()?.split('?')[0] || 'Product Brochure PDF',
         excerpt: String(ch.chunk_text || '').slice(0, 280),
       });
     }
@@ -453,12 +469,26 @@ export function computeAnalyticsBundle(raw) {
 
   const enrichedProducts = products.map((p) => {
     const compBrochures = [...(brochuresByComp.get(p.competitor_id)?.values() || [])];
-    const pdfFromSource = String(p.source_url || '').toLowerCase().includes('.pdf') ? p.source_url : '';
-    const brochureUrl = p.specs_json?.brochure_url || pdfFromSource || compBrochures[0]?.sourceUrl || '';
+    const pdfFromSource = isGenuineProductPdf(p.source_url) ? p.source_url : '';
+    const explicitBrochure = isGenuineProductPdf(p.specs_json?.brochure_url) ? p.specs_json.brochure_url : '';
+
+    // Only link an indexed brochure if its filename explicitly matches the product model series (e.g. esr1200 -> ESR 1225/1245/1265)
+    let modelMatchedPdf = '';
+    const modelTokens = String(p.model_name || '').toLowerCase().split(/[^a-z0-9]+/).filter((t) => t.length >= 3);
+    for (const br of compBrochures) {
+      const bFile = String(br.title || '').toLowerCase();
+      const seriesPrefix = modelTokens[0]?.slice(0, 3);
+      if (modelTokens.some((tok) => bFile.includes(tok)) || (seriesPrefix && seriesPrefix.length >= 3 && bFile.includes(seriesPrefix) && bFile.includes('spec'))) {
+        modelMatchedPdf = br.sourceUrl;
+        break;
+      }
+    }
+
+    const brochureUrl = explicitBrochure || pdfFromSource || modelMatchedPdf || '';
     return {
       ...p,
       brochure_url: brochureUrl,
-      brochure_excerpt: compBrochures[0]?.excerpt || '',
+      brochure_excerpt: brochureUrl ? (compBrochures.find((b) => b.sourceUrl === brochureUrl)?.excerpt || '') : '',
     };
   });
 
@@ -612,6 +642,13 @@ export function computeAnalyticsBundle(raw) {
       keywords: tenderKeywords,
       rankings: tenderRankings,
       news: tenderNews,
+      live: liveTenders,
+      portals: [
+        { name: 'GeM Active Forklift & MHE Bids', url: 'https://bidplus.gem.gov.in/all-bids', desc: 'Government e-Marketplace live tenders' },
+        { name: 'CPPP Central eProcurement Portal', url: 'https://eprocure.gov.in/eprocure/app', desc: 'Central PSU & Ministry forklift tenders' },
+        { name: 'Indian Railways IREPS', url: 'https://www.ireps.gov.in/', desc: 'Railways workshop & depot MHE tenders' },
+        { name: 'Defence & Public Sector GeM Search', url: 'https://gem.gov.in/search?q=forklift', desc: 'Live GeM catalog & bid listings' },
+      ],
     },
     alerts,
     competitors,

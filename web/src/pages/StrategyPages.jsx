@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Calendar as CalendarIcon, Download, ExternalLink, FileText } from 'lucide-react';
+import { Calendar as CalendarIcon, ChevronLeft, ChevronRight, Download, ExternalLink, FileText, RefreshCw } from 'lucide-react';
 import {
   CartesianGrid,
   ResponsiveContainer,
@@ -12,30 +12,11 @@ import {
 } from 'recharts';
 import { Badge, Card, CompanyAvatar, EmptyState, ExternalLinkPill, GuardrailBanner } from '../components/UiKit.jsx';
 
-function ForkliftPlaceholderSvg() {
-  return (
-    <svg viewBox="0 0 180 110" className="w-36 h-24 text-slate-300" fill="none" stroke="currentColor" strokeWidth="2.5">
-      <rect x="28" y="48" width="66" height="34" rx="6" className="fill-slate-100 stroke-slate-300" />
-      <path d="M46 48V24h30l12 24" className="stroke-slate-400" />
-      <line x1="108" y1="14" x2="108" y2="90" className="stroke-blue-500" strokeWidth="4" />
-      <line x1="108" y1="86" x2="154" y2="86" className="stroke-blue-500" strokeWidth="4" />
-      <circle cx="44" cy="86" r="11" className="fill-slate-700 stroke-slate-800" />
-      <circle cx="84" cy="86" r="13" className="fill-slate-700 stroke-slate-800" />
-    </svg>
-  );
-}
-
-function toProxiedImageUrl(src) {
-  if (!src) return '';
-  if (src.startsWith('/')) return src;
-  return `/api/image-proxy?url=${encodeURIComponent(src)}`;
-}
-
 function ProductImage({ src, alt, className = 'max-h-32 w-auto object-contain rounded', compact = false }) {
   const [failed, setFailed] = useState(false);
   const proxied = toProxiedImageUrl(src);
   if (!proxied || failed) {
-    return compact ? <span className="text-slate-300 text-[10px]">—</span> : <ForkliftPlaceholderSvg />;
+    return null;
   }
   return (
     <img
@@ -62,11 +43,16 @@ function formatTelematics(val) {
 
 export function ProductComparisonPage({ data }) {
   const { competitors = [], products = [], brandProductSummary = [], brochures = [] } = data;
-  const nonGodrej = competitors.filter((c) => Number(c.tier) !== 0);
+  // Restrict Product Comparison cleanly to Godrej MHE + Top 5 Tier-1 Competitors
+  const top5Competitors = competitors.filter((c) => Number(c.tier) === 1).slice(0, 5);
   const godrej = competitors.find((c) => Number(c.tier) === 0);
+  const topBrandIds = useMemo(
+    () => new Set([godrej?.id, ...top5Competitors.map((c) => c.id)].filter(Boolean)),
+    [godrej, top5Competitors]
+  );
 
-  const [compA, setCompA] = useState(nonGodrej[0]?.id || '');
-  const [compB, setCompB] = useState(nonGodrej[1]?.id || nonGodrej[0]?.id || '');
+  const [compA, setCompA] = useState(top5Competitors[0]?.id || '');
+  const [compB, setCompB] = useState(top5Competitors[1]?.id || top5Competitors[0]?.id || '');
   const [modelOverrides, setModelOverrides] = useState({});
   const [catFilter, setCatFilter] = useState('All');
   const [liOnly, setLiOnly] = useState(false);
@@ -76,8 +62,8 @@ export function ProductComparisonPage({ data }) {
 
   const slotDefs = [
     { key: 'godrej', label: 'Godrej MHE', cid: godrej?.id },
-    { key: 'compA', label: compMap.get(compA)?.name || 'Competitor A', cid: compA, setter: setCompA, options: nonGodrej },
-    { key: 'compB', label: compMap.get(compB)?.name || 'Competitor B', cid: compB, setter: setCompB, options: nonGodrej },
+    { key: 'compA', label: compMap.get(compA)?.name || 'Competitor A', cid: compA, setter: setCompA, options: top5Competitors },
+    { key: 'compB', label: compMap.get(compB)?.name || 'Competitor B', cid: compB, setter: setCompB, options: top5Competitors },
   ];
 
   const filteredProducts = useMemo(() => {
@@ -365,9 +351,9 @@ export function ProductComparisonPage({ data }) {
         <div className="px-4 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
           <div>
             <span className="text-sm font-semibold text-slate-900">All-Brand Product Competitive Matrix ({brandProductSummary.length} OEMs)</span>
-            <p className="text-[11px] text-slate-500">Portfolio depth, Li-Ion readiness, safety/automation/telematics coverage &amp; indexed PDF brochures.</p>
+            <p className="text-[11px] text-slate-500">Top 5 Tier-1 brands featured in comparison dropdowns above; all tracked OEMs listed below with portfolio &amp; verified PDF specs.</p>
           </div>
-          <Badge color="blue">{brochures.length} PDF Brochures Indexed</Badge>
+          <Badge color="blue">{brochures.length} Verified Product Brochures</Badge>
         </div>
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
@@ -389,6 +375,7 @@ export function ProductComparisonPage({ data }) {
                 <tr key={b.competitorId} className={b.tier === 0 ? 'bg-emerald-50/50 font-semibold' : 'hover:bg-slate-50'}>
                   <td className="py-2 px-3 text-slate-900">
                     {b.name} {b.tier === 0 && <Badge color="green">You</Badge>}
+                    {b.tier === 1 && <Badge color="blue">Top 5</Badge>}
                   </td>
                   <td className="py-2 px-3 font-bold text-blue-700">{b.totalModels}</td>
                   <td className="py-2 px-3">{b.liIonModels}</td>
@@ -402,9 +389,7 @@ export function ProductComparisonPage({ data }) {
                       <a href={b.brochures[0].sourceUrl} target="_blank" rel="noreferrer" className="text-emerald-700 font-semibold hover:underline">
                         {b.brochures.length} PDF(s) ↗
                       </a>
-                    ) : (
-                      <span className="text-slate-400">-</span>
-                    )}
+                    ) : null}
                   </td>
                 </tr>
               ))}
@@ -416,7 +401,7 @@ export function ProductComparisonPage({ data }) {
       {/* Indexed Official PDF Brochures Gallery */}
       {brochures.length > 0 && (
         <Card className="p-4 space-y-2.5">
-          <div className="text-sm font-semibold text-slate-900">Indexed Official PDF Brochures &amp; Spec Sheets ({brochures.length})</div>
+          <div className="text-sm font-semibold text-slate-900">Verified Official Product Brochures &amp; Spec Sheets ({brochures.length})</div>
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
             {brochures.map((br, bi) => (
               <div key={bi} className="border border-slate-200 rounded-xl p-3 bg-slate-50/60 flex flex-col justify-between gap-2">
@@ -460,7 +445,7 @@ export function ProductComparisonPage({ data }) {
               <tbody className="divide-y divide-slate-100">
                 {filteredProducts.map((p) => {
                   const brand = compMap.get(p.competitor_id);
-                  const img = p.specs_json?.image_url;
+                  const img = topBrandIds.has(p.competitor_id) ? p.specs_json?.image_url : '';
                   return (
                     <tr key={p.id} className="hover:bg-slate-50">
                       <td className="py-2 px-3">
@@ -478,7 +463,7 @@ export function ProductComparisonPage({ data }) {
                       <td className="py-2 px-3">{p.lift_height_mm ?? '-'}</td>
                       <td className="py-2 px-3">{p.battery_type || '-'}</td>
                       <td className="py-2 px-3">
-                        {p.brochure_url ? <ExternalLinkPill href={p.brochure_url} label="PDF" /> : <span className="text-slate-300">-</span>}
+                        {p.brochure_url ? <ExternalLinkPill href={p.brochure_url} label="PDF" /> : null}
                       </td>
                       <td className="py-2 px-3"><ExternalLinkPill href={p.source_url} label="Spec" /></td>
                     </tr>
@@ -832,54 +817,185 @@ export function TenderPage({ data }) {
   const rankings = tenders.rankings || [];
   const news = tenders.news || [];
   const keywords = tenders.keywords || [];
+  const portals = tenders.portals || [];
 
-  const now = new Date();
-  const monthLabel = now.toLocaleDateString('en-IN', { month: 'long', year: 'numeric' });
-  const daysInMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
-  const todayDate = now.getDate();
+  const [liveItems, setLiveItems] = useState([]);
+  const [fetching, setFetching] = useState(false);
+  const [fetchMsg, setFetchMsg] = useState('');
+  const [viewDate, setViewDate] = useState(() => new Date());
+  const [selectedDate, setSelectedDate] = useState('');
+
+  const combinedLive = liveItems.length > 0 ? liveItems : (tenders.live || []);
+
+  const allEntries = useMemo(() => {
+    const rows = [
+      ...combinedLive.map((l, idx) => ({
+        id: `live-${idx}`,
+        title: l.title,
+        source: l.source || 'Live Portal',
+        type: l.type || 'Live Tender',
+        badgeColor: 'violet',
+        date: l.date || '',
+        url: l.url,
+        snippet: l.snippet || '',
+      })),
+      ...news.map((n) => ({
+        id: `tn-${n.id}`,
+        title: n.title,
+        source: n.competitor || n.sourceName || 'Tender News',
+        type: 'Tender News',
+        badgeColor: 'green',
+        date: n.date || '',
+        url: n.url,
+        snippet: '',
+      })),
+      ...rankings.map((r, idx) => ({
+        id: `tr-${idx}`,
+        title: r.title || r.keyword,
+        source: r.domain || 'Public Listing',
+        type: `#${r.position} India SERP`,
+        badgeColor: 'blue',
+        date: r.date || '',
+        url: r.url,
+        snippet: r.keyword ? `Query: ${r.keyword}` : '',
+      })),
+    ];
+    return rows;
+  }, [combinedLive, news, rankings]);
+
+  const filteredEntries = useMemo(() => {
+    if (!selectedDate) return allEntries;
+    return allEntries.filter((e) => e.date === selectedDate);
+  }, [allEntries, selectedDate]);
+
+  const eventDates = useMemo(() => new Set(allEntries.map((e) => e.date).filter(Boolean)), [allEntries]);
+
+  const year = viewDate.getFullYear();
+  const month = viewDate.getMonth();
+  const monthLabel = viewDate.toLocaleDateString('en-IN', { month: 'long', year: 'numeric' });
+  const daysInMonth = new Date(year, month + 1, 0).getDate();
+  const startWeekday = new Date(year, month, 1).getDay();
+  const todayIso = new Date().toISOString().slice(0, 10);
+
+  async function refreshLiveTenders() {
+    setFetching(true);
+    setFetchMsg('');
+    try {
+      const resp = await fetch('/api/tenders/refresh', { method: 'POST' });
+      const json = await resp.json();
+      if (!resp.ok) throw new Error(json.error || 'Refresh failed');
+      setLiveItems(json.live || []);
+      setFetchMsg(`Fetched ${json.count ?? (json.live || []).length} live India MHE tender links`);
+    } catch (err) {
+      setFetchMsg(err.message || 'Unable to fetch live tenders');
+    } finally {
+      setFetching(false);
+    }
+  }
 
   return (
     <div className="space-y-4">
-      <div>
-        <h1 className="text-xl font-bold text-slate-900">Tender Intelligence</h1>
-        <p className="text-xs text-slate-500">Public GeM, PSU, and Railways procurement SERP visibility &amp; news.</p>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h1 className="text-xl font-bold text-slate-900">Tender Intelligence</h1>
+          <p className="text-xs text-slate-500">Live Indian GeM, CPPP, Railways IREPS portals, active tender searches &amp; date-filtered alerts.</p>
+        </div>
+        <button
+          onClick={refreshLiveTenders}
+          disabled={fetching}
+          className="inline-flex items-center gap-1.5 bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-xs font-semibold px-3.5 py-2 rounded-lg cursor-pointer transition"
+        >
+          <RefreshCw className={`w-3.5 h-3.5 ${fetching ? 'animate-spin' : ''}`} />
+          {fetching ? 'Fetching Live Tenders...' : 'Fetch Live Tenders Now'}
+        </button>
       </div>
+
+      {fetchMsg && (
+        <div className="text-xs font-medium text-emerald-700 bg-emerald-50 border border-emerald-200 px-3 py-2 rounded-lg">
+          {fetchMsg}
+        </div>
+      )}
 
       <GuardrailBanner type="warn" title="Public Signals Only">
         Never enter confidential Godrej tender bids, commercial quotes, or internal SFDC/ERP numbers.
       </GuardrailBanner>
 
+      {/* Live Official Tender Portals */}
+      {portals.length > 0 && (
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          {portals.map((pt) => (
+            <a
+              key={pt.url}
+              href={pt.url}
+              target="_blank"
+              rel="noreferrer"
+              className="group bg-white border border-slate-200 hover:border-blue-400 rounded-xl p-3 flex flex-col justify-between gap-1.5 transition"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-bold text-slate-900 group-hover:text-blue-700">{pt.name}</span>
+                <ExternalLink className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+              </div>
+              <span className="text-[11px] text-slate-500">{pt.desc}</span>
+            </a>
+          ))}
+        </div>
+      )}
+
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
         <Card className="lg:col-span-8 p-4 space-y-3">
-          <div className="text-sm font-semibold text-slate-900">Public Tender SERP Participation &amp; Announcements</div>
-          {rankings.length === 0 && news.length === 0 ? (
-            <EmptyState title="No public tender rankings logged yet" description="Run track_serp --mode=baseline to capture GeM & PSU procurement search visibility." />
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="text-sm font-semibold text-slate-900">
+                Live Tenders, Procurement News &amp; GeM Listings ({filteredEntries.length})
+              </div>
+              {selectedDate && (
+                <div className="text-[11px] text-blue-700 font-medium">
+                  Filtered for date: {selectedDate}
+                </div>
+              )}
+            </div>
+            {selectedDate && (
+              <button
+                onClick={() => setSelectedDate('')}
+                className="text-xs font-semibold text-blue-600 hover:underline cursor-pointer"
+              >
+                Show All Dates
+              </button>
+            )}
+          </div>
+
+          {filteredEntries.length === 0 ? (
+            <EmptyState
+              title={selectedDate ? `No tenders logged on ${selectedDate}` : 'No live tender links fetched yet'}
+              description={
+                selectedDate
+                  ? 'Click "Show All Dates" or click "Fetch Live Tenders Now" above to pull today\'s GeM & CPPP tender listings.'
+                  : 'Click "Fetch Live Tenders Now" above to pull live GeM, CPPP, and Railways MHE procurement listings.'
+              }
+            />
           ) : (
-            <div className="overflow-x-auto max-h-80">
+            <div className="overflow-x-auto max-h-96">
               <table className="w-full text-left text-xs">
-                <thead className="bg-slate-50 border-b border-slate-200 text-slate-500">
+                <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 sticky top-0">
                   <tr>
-                    <th className="py-2 px-3">Tender Query / Headline</th>
-                    <th className="py-2 px-3">Domain / Competitor</th>
-                    <th className="py-2 px-3">Rank / Type</th>
+                    <th className="py-2 px-3">Tender / Procurement Listing</th>
+                    <th className="py-2 px-3">Portal / Source</th>
+                    <th className="py-2 px-3">Date</th>
+                    <th className="py-2 px-3">Type</th>
                     <th className="py-2 px-3">Link</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {rankings.map((r, idx) => (
-                    <tr key={`tr-${idx}`}>
-                      <td className="py-2 px-3 font-medium text-slate-900">{r.keyword}</td>
-                      <td className="py-2 px-3">{r.domain}</td>
-                      <td className="py-2 px-3"><Badge color="blue">#{r.position} India SERP</Badge></td>
-                      <td className="py-2 px-3"><ExternalLinkPill href={r.url} label="Open" /></td>
-                    </tr>
-                  ))}
-                  {news.map((n) => (
-                    <tr key={`tn-${n.id}`}>
-                      <td className="py-2 px-3 font-medium text-slate-900">{n.title}</td>
-                      <td className="py-2 px-3">{n.competitor}</td>
-                      <td className="py-2 px-3"><Badge color="green">{n.date}</Badge></td>
-                      <td className="py-2 px-3"><ExternalLinkPill href={n.url} label="News" /></td>
+                  {filteredEntries.map((item) => (
+                    <tr key={item.id} className="hover:bg-slate-50">
+                      <td className="py-2 px-3 font-medium text-slate-900">
+                        <div>{item.title}</div>
+                        {item.snippet && <div className="text-[11px] text-slate-500 line-clamp-1">{item.snippet}</div>}
+                      </td>
+                      <td className="py-2 px-3 text-slate-700">{item.source}</td>
+                      <td className="py-2 px-3 whitespace-nowrap text-slate-500">{item.date || '-'}</td>
+                      <td className="py-2 px-3"><Badge color={item.badgeColor}>{item.type}</Badge></td>
+                      <td className="py-2 px-3"><ExternalLinkPill href={item.url} label="Open" /></td>
                     </tr>
                   ))}
                 </tbody>
@@ -888,27 +1004,93 @@ export function TenderPage({ data }) {
           )}
         </Card>
 
-        <Card className="lg:col-span-4 p-4 space-y-3">
-          <div className="flex items-center justify-between">
+        <Card className="lg:col-span-4 p-4 space-y-3 h-fit">
+          <div className="flex items-center justify-between gap-2">
             <span className="text-sm font-semibold text-slate-900 flex items-center gap-1.5">
               <CalendarIcon className="w-4 h-4 text-blue-600" /> {monthLabel}
             </span>
-            <Badge color="slate">{keywords.length} GeM/PSU queries</Badge>
+            <div className="flex items-center gap-1">
+              <button
+                onClick={() => setViewDate(new Date(year, month - 1, 1))}
+                className="p-1 rounded border border-slate-200 hover:bg-slate-100 cursor-pointer"
+                title="Previous month"
+              >
+                <ChevronLeft className="w-3.5 h-3.5 text-slate-600" />
+              </button>
+              <button
+                onClick={() => setViewDate(new Date(year, month + 1, 1))}
+                className="p-1 rounded border border-slate-200 hover:bg-slate-100 cursor-pointer"
+                title="Next month"
+              >
+                <ChevronRight className="w-3.5 h-3.5 text-slate-600" />
+              </button>
+            </div>
           </div>
+
+          <div className="flex items-center gap-2">
+            <input
+              type="date"
+              value={selectedDate}
+              onChange={(e) => {
+                const v = e.target.value;
+                setSelectedDate(v);
+                if (v) {
+                  const [y, m] = v.split('-').map(Number);
+                  if (y && m) setViewDate(new Date(y, m - 1, 1));
+                }
+              }}
+              className="flex-1 text-xs border border-slate-200 rounded-lg px-2.5 py-1.5 bg-white"
+            />
+            {selectedDate && (
+              <button
+                onClick={() => setSelectedDate('')}
+                className="text-[11px] font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 px-2.5 py-1.5 rounded-lg cursor-pointer"
+              >
+                All
+              </button>
+            )}
+          </div>
+
           <div className="grid grid-cols-7 gap-1 text-center text-[11px]">
             {['S', 'M', 'T', 'W', 'T', 'F', 'S'].map((d, i) => (
               <div key={i} className="font-semibold text-slate-400 py-1">{d}</div>
             ))}
-            {Array.from({ length: daysInMonth }, (_, i) => i + 1).map((day) => (
-              <div
-                key={day}
-                className={`py-1.5 rounded-md font-medium ${
-                  day === todayDate ? 'bg-blue-600 text-white font-bold' : 'bg-slate-50 text-slate-700'
-                }`}
-              >
-                {day}
-              </div>
+            {Array.from({ length: startWeekday }, (_, i) => (
+              <div key={`pad-${i}`} />
             ))}
+            {Array.from({ length: daysInMonth }, (_, i) => i + 1).map((day) => {
+              const iso = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+              const isSelected = selectedDate === iso;
+              const isToday = iso === todayIso;
+              const hasEvent = eventDates.has(iso);
+              return (
+                <button
+                  key={iso}
+                  type="button"
+                  onClick={() => setSelectedDate(isSelected ? '' : iso)}
+                  className={`relative py-1.5 rounded-md font-medium cursor-pointer transition ${
+                    isSelected
+                      ? 'bg-blue-600 text-white font-bold'
+                      : isToday
+                        ? 'bg-blue-50 text-blue-700 border border-blue-300 font-bold'
+                        : 'bg-slate-50 hover:bg-slate-100 text-slate-700'
+                  }`}
+                >
+                  {day}
+                  {hasEvent && (
+                    <span
+                      className={`absolute bottom-0.5 left-1/2 -translate-x-1/2 w-1 h-1 rounded-full ${
+                        isSelected ? 'bg-white' : 'bg-emerald-500'
+                      }`}
+                    />
+                  )}
+                </button>
+              );
+            })}
+          </div>
+          <div className="text-[11px] text-slate-500 flex items-center justify-between">
+            <span>Green dot = tenders logged on date</span>
+            <Badge color="slate">{keywords.length} queries</Badge>
           </div>
           <div className="text-xs bg-slate-50 p-3 rounded-lg border border-slate-200 text-slate-600">
             <strong>Monitored Tender Keywords:</strong>{' '}

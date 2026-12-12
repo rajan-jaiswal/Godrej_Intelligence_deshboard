@@ -42,6 +42,7 @@ const DATA_DIR = path.resolve(__dirname, '../data');
 const WEB_BENCHMARK_PATH = path.join(DATA_DIR, 'web_benchmark.json');
 const TRANCO_TRAFFIC_PATH = path.join(DATA_DIR, 'tranco_traffic.json');
 const SITE_TRAFFIC_PATH = path.join(DATA_DIR, 'site_traffic.json');
+const LIVE_TENDERS_PATH = path.join(DATA_DIR, 'live_tenders.json');
 
 function readJsonSafe(filePath, fallback = null) {
   try {
@@ -55,6 +56,7 @@ function readJsonSafe(filePath, fallback = null) {
 }
 
 let memSiteTraffic = null;
+let memLiveTenders = null;
 
 function recordSitePageView(pageId = 'overview', referrer = '') {
   const base = memSiteTraffic || readJsonSafe(SITE_TRAFFIC_PATH, {
@@ -141,6 +143,7 @@ async function fetchLiveSupabaseData() {
     webAudit: readJsonSafe(WEB_BENCHMARK_PATH, null),
     trancoTraffic: readJsonSafe(TRANCO_TRAFFIC_PATH, null),
     siteTraffic: readJsonSafe(SITE_TRAFFIC_PATH, { totalVisits: 0, pageViews: {}, dailyVisits: {} }),
+    liveTenders: memLiveTenders || readJsonSafe(LIVE_TENDERS_PATH, []),
     tableCounts,
   });
 }
@@ -393,15 +396,22 @@ app.post('/api/copilot', async (req, res) => {
         return competitorId || qTokens.some((tok) => text.includes(tok));
       })
       .slice(0, 12)
-      .map((p) => `${compNameMap.get(p.competitor_id) || 'OEM'} | ${p.model_name} | ${p.category} | Cap:${p.capacity_kg ?? '-'}kg | Lift:${p.lift_height_mm ?? '-'}mm | Batt:${p.battery_type || '-'}`);
+      .map((p) => `${compNameMap.get(p.competitor_id) || 'OEM'} | ${p.model_name} | ${p.category} | Cap:${p.capacity_kg ?? '-'}kg | Lift:${p.lift_height_mm ?? '-'}mm | Batt:${p.battery_type || '-'}${p.brochure_url ? ` | BrochurePDF:${p.brochure_url}` : ''}`);
 
     const relevantSerps = (bundle.seo?.latestRankings || [])
       .filter((r) => qTokens.some((tok) => `${r.keyword} ${r.domain} ${r.bucket}`.toLowerCase().includes(tok)))
       .slice(0, 12)
       .map((r) => `"${r.keyword}" -> #${r.position} ${r.domain}`);
 
+    const qLower = question.toLowerCase();
+    const asksRankings = /rank|ranking|leader|landscape|stand|score|compare all|overview|summary/i.test(qLower);
+    const asksSeo = /seo|serp|keyword|gap|search|google rank|visibility/i.test(qLower);
+    const asksNews = /news|recent|activity|headline|announce|launch|deal|tender|hire|hiring|week|month/i.test(qLower);
+    const asksTraffic = /traffic|tranco|visit|bounce|session|domain/i.test(qLower);
+    const asksWebAudit = /website|ux|audit|design|shop|navigation|screenshot|improve/i.test(qLower);
+
     const topCompetitors = bundle.scoreboard
-      .slice(0, 10)
+      .slice(0, 6)
       .map((c) => `#${c.overallRank} ${c.name} (Vis:${c.visibilityScore}, Prods:${c.productsTracked}, Top10:${c.serpTop10})`)
       .join('; ');
     const recentHeadlines = bundle.news
@@ -419,32 +429,32 @@ app.post('/api/copilot', async (req, res) => {
     const historyCtx = history
       .map((m) => `${m.role === 'user' ? 'User' : 'Assistant'}: ${String(m.content || '').slice(0, 320)}`)
       .join('\n');
-    const auditCtx = bundle.webAudit?.improvements
+    const auditCtx = asksWebAudit && bundle.webAudit?.improvements
       ? `WEBSITE UX IMPROVEMENTS BENCHMARK: ${bundle.webAudit.improvements.map((i) => `${i.priority} ${i.area} (${i.benchmark})`).join(' | ')}`
       : '';
-    const trancoCtx = bundle.trancoTraffic?.domains
+    const trancoCtx = asksTraffic && bundle.trancoTraffic?.domains
       ? `TRANCO GLOBAL TRAFFIC RANKS: ${bundle.trancoTraffic.domains.filter((d) => d.latestRank).map((d) => `${d.domain}:#${d.latestRank}`).join(', ')}`
       : '';
 
     const prompt = [
-      'You are the Godrej MHE Competitive Intelligence Copilot in India.',
-      'STRICT ACCURACY & PUBLIC-DATA RULES:',
-      '1) Ground every claim ONLY in the verified Supabase context, PDF brochure excerpts [B#], and live Google India web search results [W#] below.',
-      '2) Quote exact model names, capacities, SERP ranks, traffic ranks, and figures directly from context. Never fabricate confidential Godrej pricing or bids.',
-      '3) Give a COMPLETE, well-structured answer addressing every part of the user question. If a specific figure is absent from both Supabase and Web Search, explicitly say what is missing.',
-      `LIVE SUPABASE KPIs: Competitors=${bundle.kpis.totalCompetitors}, Products=${bundle.kpis.productsTracked}, SERP Rankings=${bundle.kpis.serpRankingsCount}, News=${bundle.news.length}.`,
-      `ALL COMPETITOR RANKINGS: ${bundle.scoreboard.map((c) => `#${c.overallRank} ${c.name} (Vis:${c.visibilityScore}, Prods:${c.productsTracked}, Top10:${c.serpTop10})`).join('; ')}`,
-      relevantProducts.length ? `MATCHED PRODUCT SPECS:\n${relevantProducts.join('\n')}` : '',
-      relevantSerps.length ? `MATCHED GOOGLE INDIA SERP RANKINGS:\n${relevantSerps.join('\n')}` : '',
-      `TOP INDIA SERP GAPS: ${topGaps || 'None yet'}`,
-      `RECENT NEWS: ${recentHeadlines || 'None yet'}`,
+      'You are the Godrej MHE Competitive Intelligence Copilot — a sharp, friendly advisor for Godrej Material Handling teams in India.',
+      'CONVERSATION & ACCURACY RULES:',
+      '1) Answer ONLY what the user specifically asked. Do NOT pad your answer with unrelated dashboard rankings, unasked SEO keyword tables, Tranco traffic stats, or extra lists.',
+      '2) Be natural, clear, and chat-friendly: start with a direct 1-2 sentence answer, then use clean bullets or a concise markdown table only if helpful.',
+      '3) Ground every fact strictly in the verified Supabase context, brochure excerpts [B#], and live Google India search results [W#] below. Never fabricate prices or internal bids.',
+      '4) If a specific spec or number is unavailable in the context, mention it briefly in one sentence without lecturing.',
+      asksRankings ? `TOP COMPETITOR RANKINGS: ${topCompetitors}` : '',
+      relevantProducts.length ? `RELEVANT PRODUCT SPECS:\n${relevantProducts.join('\n')}` : '',
+      (asksSeo && relevantSerps.length) ? `RELEVANT SERP RANKINGS:\n${relevantSerps.join('\n')}` : '',
+      asksSeo ? `TOP INDIA SERP GAPS: ${topGaps || 'None yet'}` : '',
+      asksNews ? `RECENT NEWS: ${recentHeadlines || 'None yet'}` : '',
       trancoCtx,
       auditCtx,
       brochureCtx ? `PDF BROCHURE EXCERPTS:\n${brochureCtx}` : '',
-      webCtx ? `LIVE WEB SEARCH RESULTS (INDIA):\n${webCtx}` : 'Live web search disabled or returned no results.',
+      webCtx ? `LIVE WEB SEARCH RESULTS (INDIA):\n${webCtx}` : '',
       historyCtx ? `RECENT CONVERSATION:\n${historyCtx}` : '',
       `USER QUESTION: ${question}`,
-      'Answer completely with crisp headings/bullets. Cite [B1]/[B2] for brochures and [W1]/[W2] for live web search sources.',
+      'Reply directly to the user question in a warm, concise, accurate chat style. Cite [B1]/[W1] inline only where referencing a source.',
     ].filter(Boolean).join('\n\n');
 
     const genRes = await generateContentWithRetry({
@@ -678,6 +688,100 @@ app.post('/api/news/refresh', async (_req, res) => {
   }
 });
 
+app.post('/api/tenders/refresh', async (_req, res) => {
+  try {
+    const NOISE = ['facebook.com', 'instagram.com', 'youtube.com', 'linkedin.com', 'twitter.com', 'x.com'];
+    const isClean = (u) => {
+      const low = String(u || '').toLowerCase();
+      return low.startsWith('http') && !NOISE.some((d) => low.includes(d));
+    };
+    const results = [];
+    const seenUrls = new Set();
+    const todayIso = new Date().toISOString().slice(0, 10);
+
+    // 1) Live Serper.dev Google India search for GeM / CPPP / IREPS MHE tenders
+    if (process.env.SERPER_API_KEY) {
+      const queries = [
+        'site:gem.gov.in OR site:eprocure.gov.in OR site:ireps.gov.in forklift OR "reach truck" OR stacker tender',
+        '"forklift" OR "pallet truck" OR "material handling" GeM PSU Railways tender India',
+      ];
+      await Promise.all(queries.map(async (q) => {
+        try {
+          const resp = await fetch('https://google.serper.dev/search', {
+            method: 'POST',
+            headers: {
+              'X-API-KEY': process.env.SERPER_API_KEY,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ q, gl: 'in', hl: 'en', num: 8 }),
+            signal: AbortSignal.timeout(7000),
+          });
+          if (!resp.ok) return;
+          const json = await resp.json();
+          for (const item of json.organic || []) {
+            if (!isClean(item.link) || seenUrls.has(item.link)) continue;
+            seenUrls.add(item.link);
+            let host = '';
+            try { host = new URL(item.link).hostname.replace(/^www\./, ''); } catch {}
+            results.push({
+              title: String(item.title || '').trim(),
+              url: item.link,
+              source: host || 'Public Tender Portal',
+              snippet: String(item.snippet || '').slice(0, 180),
+              date: todayIso,
+              type: /gem\.gov|eprocure|etenders|ireps/i.test(item.link) ? 'Govt Portal' : 'Public Listing',
+            });
+          }
+        } catch {
+          // Non-fatal
+        }
+      }));
+    }
+
+    // 2) Live Google News India RSS for GeM / PSU / Defence forklift tenders
+    try {
+      const rssUrl = 'https://news.google.com/rss/search?q=GeM+forklift+tender+India+OR+CPPP+material+handling+tender&hl=en-IN&gl=IN&ceid=IN:en';
+      const resp = await fetch(rssUrl, { signal: AbortSignal.timeout(6000) });
+      if (resp.ok) {
+        const xml = await resp.text();
+        const items = [...xml.matchAll(/<item>([\s\S]*?)<\/item>/g)].slice(0, 8);
+        for (const m of items) {
+          const block = m[1];
+          const title = ((block.match(/<title><!\[CDATA\[(.*?)\]\]><\/title>/) || block.match(/<title>(.*?)<\/title>/))?.[1] || '').replace(/<[^>]+>/g, '').trim();
+          const url = (block.match(/<link>(.*?)<\/link>/)?.[1] || '').trim();
+          const pubRaw = (block.match(/<pubDate>(.*?)<\/pubDate>/)?.[1] || '').trim();
+          const source = ((block.match(/<source[^>]*>(.*?)<\/source>/)?.[1] || 'Google News India')).replace(/<[^>]+>/g, '').trim();
+          if (!title || !isClean(url) || seenUrls.has(url)) continue;
+          seenUrls.add(url);
+          const d = pubRaw ? new Date(pubRaw) : new Date();
+          results.push({
+            title,
+            url,
+            source,
+            snippet: 'Live procurement news / tender coverage',
+            date: Number.isNaN(d.getTime()) ? todayIso : d.toISOString().slice(0, 10),
+            type: 'Tender News',
+          });
+        }
+      }
+    } catch {
+      // Non-fatal
+    }
+
+    memLiveTenders = results;
+    try {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+      fs.writeFileSync(LIVE_TENDERS_PATH, JSON.stringify(results, null, 2), 'utf-8');
+    } catch {
+      // Serverless read-only fallback
+    }
+    const fresh = await getDashboardData(true);
+    res.json({ ok: true, count: results.length, live: fresh.tenders?.live || results });
+  } catch (err) {
+    res.status(500).json({ error: err.message || 'Live tender refresh failed' });
+  }
+});
+
 // Serve screenshots and built React frontend if present
 const screenshotsDir = path.resolve(__dirname, '../web/public/screenshots');
 if (fs.existsSync(screenshotsDir)) {
@@ -694,7 +798,7 @@ if (fs.existsSync(distDir)) {
 if (!process.env.VERCEL) {
   app.listen(PORT, () => {
     console.log(`Godrej MHE API Server listening on http://localhost:${PORT}`);
-    getDashboardData(false).catch(() => {});
+    getDashboardData(false).catch(() => { });
   });
 }
 

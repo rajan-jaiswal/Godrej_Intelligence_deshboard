@@ -43,6 +43,7 @@ const WEB_BENCHMARK_PATH = path.join(DATA_DIR, 'web_benchmark.json');
 const TRANCO_TRAFFIC_PATH = path.join(DATA_DIR, 'tranco_traffic.json');
 const SITE_TRAFFIC_PATH = path.join(DATA_DIR, 'site_traffic.json');
 const LIVE_TENDERS_PATH = path.join(DATA_DIR, 'live_tenders.json');
+const COPILOT_MEMORY_PATH = path.join(DATA_DIR, 'copilot_memory.json');
 
 function readJsonSafe(filePath, fallback = null) {
   try {
@@ -57,6 +58,56 @@ function readJsonSafe(filePath, fallback = null) {
 
 let memSiteTraffic = null;
 let memLiveTenders = null;
+let memCopilotMemory = null;
+
+function loadCopilotMemory() {
+  if (Array.isArray(memCopilotMemory)) return memCopilotMemory;
+  const loaded = readJsonSafe(COPILOT_MEMORY_PATH, []);
+  memCopilotMemory = Array.isArray(loaded) ? loaded : [];
+  return memCopilotMemory;
+}
+
+function saveCopilotMemoryEntry(entry) {
+  const list = [...loadCopilotMemory()];
+  list.unshift({
+    id: `mem-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    date: new Date().toISOString(),
+    ...entry,
+  });
+  const trimmed = list.slice(0, 120);
+  memCopilotMemory = trimmed;
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.writeFileSync(COPILOT_MEMORY_PATH, JSON.stringify(trimmed, null, 2), 'utf-8');
+  } catch {
+    // Read-only serverless filesystem fallback uses memCopilotMemory
+  }
+  return trimmed;
+}
+
+function searchCopilotMemory(question, clientRecalled = [], limit = 6) {
+  const merged = [...(Array.isArray(clientRecalled) ? clientRecalled : []), ...loadCopilotMemory()];
+  const seen = new Set();
+  const deduped = [];
+  for (const item of merged) {
+    const q = String(item?.question || item?.note || '').trim();
+    const a = String(item?.answer || '').trim();
+    const key = `${q.toLowerCase()}::${a.slice(0, 80).toLowerCase()}`;
+    if (!q || seen.has(key)) continue;
+    seen.add(key);
+    deduped.push({ question: q, answer: a, date: String(item?.date || '').slice(0, 16), type: item?.type || 'chat' });
+  }
+  const tokens = String(question || '').toLowerCase().split(/[^a-z0-9]+/).filter((t) => t.length >= 3);
+  const scored = deduped.map((item, idx) => {
+    const text = `${item.question} ${item.answer}`.toLowerCase();
+    const overlap = tokens.reduce((acc, tok) => acc + (text.includes(tok) ? 1 : 0), 0);
+    const recencyBoost = idx < 4 ? 0.5 : 0;
+    const pinnedBoost = item.type === 'trained_note' ? 2 : 0;
+    return { item, score: overlap + recencyBoost + pinnedBoost };
+  });
+  scored.sort((a, b) => b.score - a.score);
+  return scored.slice(0, limit).map((s) => s.item);
+}
 
 function recordSitePageView(pageId = 'overview', referrer = '') {
   const base = memSiteTraffic || readJsonSafe(SITE_TRAFFIC_PATH, {
@@ -270,43 +321,69 @@ app.get('/api/dashboard', async (req, res) => {
 });
 
 async function runLiveWebSearch(question, competitorName = '') {
-  const queryText = competitorName ? `${competitorName} ${question}` : question;
+  const qLow = String(question || '').toLowerCase();
+  const hasMheContext = /godrej|forklift|stacker|reach truck|pallet|mhe|material handling|warehouse|intralogistics|toyota|linde|jungheinrich|yale|crown|hyundai|kion|maini|nilkamal|voltas|hangcha|heli|gem\.gov|eprocure|ireps/i.test(qLow);
+  const asksTenders = /tender|gem\b|bid|rfp|procurement|eprocure|ireps|railway|psu/i.test(qLow);
   const serperKey = (process.env.SERPER_API_KEY || '').trim();
+  const NOISE_DOMAINS = ['facebook.com', 'instagram.com', 'twitter.com', 'x.com'];
+  const isCleanUrl = (u) => u && u.startsWith('http') && !NOISE_DOMAINS.some((d) => u.toLowerCase().includes(d));
+
+  const queries = [];
+  if (asksTenders) {
+    queries.push('site:gem.gov.in OR site:eprocure.gov.in OR site:ireps.gov.in forklift OR "reach truck" OR stacker OR "material handling" tender');
+    queries.push(`"forklift" OR "material handling" tender India GeM PSU ${competitorName || ''}`.trim());
+  } else if (competitorName) {
+    queries.push(`${competitorName} ${question} India MHE`);
+  } else if (hasMheContext) {
+    queries.push(`${question} India`);
+  } else {
+    queries.push(`${question} Godrej Material Handling forklift India`);
+  }
 
   if (serperKey) {
     try {
-      const resp = await fetch('https://google.serper.dev/search', {
-        method: 'POST',
-        headers: {
-          'X-API-KEY': serperKey,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ q: queryText, gl: 'in', hl: 'en', num: 5 }),
-        signal: AbortSignal.timeout(6000),
-      });
-      if (resp.ok) {
+      const allOrganic = [];
+      const seenLinks = new Set();
+      await Promise.all(queries.map(async (qt) => {
+        const resp = await fetch('https://google.serper.dev/search', {
+          method: 'POST',
+          headers: {
+            'X-API-KEY': serperKey,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ q: qt, gl: 'in', hl: 'en', num: 8 }),
+          signal: AbortSignal.timeout(6500),
+        });
+        if (!resp.ok) return;
         const json = await resp.json();
-        const organic = Array.isArray(json.organic) ? json.organic : [];
-        if (organic.length > 0) {
-          return organic.slice(0, 5).map((item) => ({
-            title: String(item.title || ''),
-            url: String(item.link || ''),
-            snippet: String(item.snippet || ''),
-            source: 'Google India Search',
-          }));
+        for (const item of json.organic || []) {
+          if (!isCleanUrl(item.link) || seenLinks.has(item.link)) continue;
+          seenLinks.add(item.link);
+          let host = 'Google India Search';
+          try { host = new URL(item.link).hostname.replace(/^www\./, ''); } catch {}
+          allOrganic.push({
+            title: String(item.title || '').trim(),
+            url: String(item.link || '').trim(),
+            snippet: String(item.snippet || '').trim(),
+            source: host,
+          });
         }
+      }));
+      if (allOrganic.length > 0) {
+        return allOrganic.slice(0, 8);
       }
     } catch {
       // Fall through to unlimited Google News India RSS fallback
     }
   }
 
+  const rssQuery = queries[queries.length - 1];
   try {
-    const rssUrl = `https://news.google.com/rss/search?q=${encodeURIComponent(queryText)}&hl=en-IN&gl=IN&ceid=IN:en`;
+    const rssUrl = `https://news.google.com/rss/search?q=${encodeURIComponent(rssQuery)}&hl=en-IN&gl=IN&ceid=IN:en`;
     const rssResp = await fetch(rssUrl, { signal: AbortSignal.timeout(6000) });
     if (rssResp.ok) {
       const xml = await rssResp.text();
-      const items = [...xml.matchAll(/<item>([\s\S]*?)<\/item>/g)].slice(0, 5);
+      const items = [...xml.matchAll(/<item>([\s\S]*?)<\/item>/g)].slice(0, 6);
       return items.map((m) => {
         const block = m[1];
         const title = (block.match(/<title><!\[CDATA\[(.*?)\]\]><\/title>|<title>(.*?)<\/title>/) || [])[1]
@@ -344,13 +421,35 @@ async function generateContentWithRetry(params, maxAttempts = 3) {
   throw lastErr;
 }
 
+app.get('/api/copilot/memory', (_req, res) => {
+  res.json({ ok: true, items: loadCopilotMemory() });
+});
+
+app.post('/api/copilot/memory', (req, res) => {
+  const note = String(req.body?.note || '').trim();
+  if (!note) return res.status(400).json({ error: 'Memory note is required.' });
+  const items = saveCopilotMemoryEntry({ question: note, answer: 'User-trained preference/fact', type: 'trained_note' });
+  res.json({ ok: true, items });
+});
+
+app.delete('/api/copilot/memory', (_req, res) => {
+  memCopilotMemory = [];
+  try {
+    if (fs.existsSync(COPILOT_MEMORY_PATH)) fs.unlinkSync(COPILOT_MEMORY_PATH);
+  } catch {
+    // Ignore
+  }
+  res.json({ ok: true, items: [] });
+});
+
 app.post('/api/copilot', async (req, res) => {
   const started = Date.now();
   try {
     const question = String(req.body?.question || '').trim();
     const competitorId = req.body?.competitorId || null;
     const useWebSearch = req.body?.useWebSearch !== false;
-    const history = Array.isArray(req.body?.history) ? req.body.history.slice(-6) : [];
+    const history = Array.isArray(req.body?.history) ? req.body.history.slice(-10) : [];
+    const clientRecalled = Array.isArray(req.body?.recalledMemory) ? req.body.recalledMemory : [];
     if (!question) {
       return res.status(400).json({ error: 'Question is required.' });
     }
@@ -358,76 +457,115 @@ app.post('/api/copilot', async (req, res) => {
       return res.status(503).json({ error: 'GEMINI_API_KEY or Supabase is not configured.' });
     }
 
+    const qLower = question.toLowerCase();
+    const asksProductOrBrochure = Boolean(competitorId)
+      || /product|forklift|reach truck|stacker|pallet|lithium|capacity|lift|battery|model|spec|brochure|pdf|compare|godrej|toyota|jungheinrich|linde|crown|yale|kion|hyundai|price|pricing/i.test(qLower);
+
     const cachedBundle = cacheEntry.data;
     const compNameHint = cachedBundle?.competitors?.find((c) => c.id === competitorId)?.name || '';
 
     const [bundle, embRes, webResults] = await Promise.all([
       getDashboardData(false),
-      (async () => {
-        try {
-          return await genai.models.embedContent({
-            model: 'gemini-embedding-2',
-            contents: question,
-            config: { taskType: 'RETRIEVAL_QUERY', outputDimensionality: 768 },
-          });
-        } catch {
-          return null;
-        }
-      })(),
+      asksProductOrBrochure
+        ? (async () => {
+            try {
+              return await genai.models.embedContent({
+                model: 'gemini-embedding-2',
+                contents: question,
+                config: { taskType: 'RETRIEVAL_QUERY', outputDimensionality: 768 },
+              });
+            } catch {
+              return null;
+            }
+          })()
+        : Promise.resolve(null),
       useWebSearch ? runLiveWebSearch(question, compNameHint) : Promise.resolve([]),
     ]);
     let chunks = [];
 
-    if ((bundle.tableCounts?.brochure_chunks || 0) > 0 && embRes?.embeddings?.[0]?.values) {
+    if (asksProductOrBrochure && (bundle.tableCounts?.brochure_chunks || 0) > 0 && embRes?.embeddings?.[0]?.values) {
       const vector = embRes.embeddings[0].values;
-      const rpcParams = { query_embedding: vector, match_count: 4 };
+      const rpcParams = { query_embedding: vector, match_count: 5 };
       if (competitorId) rpcParams.filter_competitor_id = competitorId;
       const { data: matched } = await supabase.rpc('match_brochure_chunks', rpcParams);
-      chunks = matched || [];
+      chunks = (matched || []).filter((c) => Number(c.similarity || 0) >= 0.54);
     }
 
-    const qTokens = question.toLowerCase().split(/[^a-z0-9]+/).filter((t) => t.length >= 3);
+    const qTokens = qLower.split(/[^a-z0-9]+/).filter((t) => t.length >= 3);
     const compNameMap = new Map((bundle.competitors || []).map((c) => [c.id, c.name]));
 
-    const relevantProducts = (bundle.products || [])
-      .filter((p) => {
-        if (competitorId && p.competitor_id !== competitorId) return false;
-        const text = `${compNameMap.get(p.competitor_id) || ''} ${p.model_name} ${p.category} ${p.battery_type || ''}`.toLowerCase();
-        return competitorId || qTokens.some((tok) => text.includes(tok));
-      })
-      .slice(0, 12)
-      .map((p) => `${compNameMap.get(p.competitor_id) || 'OEM'} | ${p.model_name} | ${p.category} | Cap:${p.capacity_kg ?? '-'}kg | Lift:${p.lift_height_mm ?? '-'}mm | Batt:${p.battery_type || '-'}${p.brochure_url ? ` | BrochurePDF:${p.brochure_url}` : ''}`);
+    const relevantProducts = asksProductOrBrochure
+      ? (bundle.products || [])
+          .filter((p) => {
+            if (competitorId && p.competitor_id !== competitorId) return false;
+            const text = `${compNameMap.get(p.competitor_id) || ''} ${p.model_name} ${p.category} ${p.battery_type || ''}`.toLowerCase();
+            return competitorId || qTokens.some((tok) => text.includes(tok));
+          })
+          .slice(0, 14)
+          .map((p) => `${compNameMap.get(p.competitor_id) || 'OEM'} | ${p.model_name} | ${p.category} | Cap:${p.capacity_kg ?? '-'}kg | Lift:${p.lift_height_mm ?? '-'}mm | Batt:${p.battery_type || '-'}${p.brochure_url ? ` | BrochurePDF:${p.brochure_url}` : ''}${p.source_url ? ` | SpecPage:${p.source_url}` : ''}`)
+      : [];
 
-    const relevantSerps = (bundle.seo?.latestRankings || [])
-      .filter((r) => qTokens.some((tok) => `${r.keyword} ${r.domain} ${r.bucket}`.toLowerCase().includes(tok)))
-      .slice(0, 12)
-      .map((r) => `"${r.keyword}" -> #${r.position} ${r.domain}`);
-
-    const qLower = question.toLowerCase();
     const asksRankings = /rank|ranking|leader|landscape|stand|score|compare all|overview|summary/i.test(qLower);
     const asksSeo = /seo|serp|keyword|gap|search|google rank|visibility/i.test(qLower);
-    const asksNews = /news|recent|activity|headline|announce|launch|deal|tender|hire|hiring|week|month/i.test(qLower);
+    const asksNews = /news|recent|activity|headline|announce|launch|deal|hire|hiring|week|month/i.test(qLower);
+    const asksTenders = /tender|gem\b|bid|rfp|procurement|eprocure|ireps|railway|psu|defence/i.test(qLower);
+    const asksOpportunities = /opportunit|strategy|winning|battle|swot|weakness|strength|recommend|better|action/i.test(qLower);
+    const asksHiring = /hire|hiring|job|role|department|talent|recruit|linkedin/i.test(qLower);
     const asksTraffic = /traffic|tranco|visit|bounce|session|domain/i.test(qLower);
     const asksWebAudit = /website|ux|audit|design|shop|navigation|screenshot|improve/i.test(qLower);
 
+    const relevantSerps = asksSeo
+      ? (bundle.seo?.latestRankings || [])
+          .filter((r) => qTokens.some((tok) => `${r.keyword} ${r.domain} ${r.bucket}`.toLowerCase().includes(tok)))
+          .slice(0, 15)
+          .map((r) => `"${r.keyword}" -> #${r.position} ${r.domain} (${r.url})`)
+      : [];
+
     const topCompetitors = bundle.scoreboard
-      .slice(0, 6)
+      .slice(0, 8)
       .map((c) => `#${c.overallRank} ${c.name} (Vis:${c.visibilityScore}, Prods:${c.productsTracked}, Top10:${c.serpTop10})`)
       .join('; ');
     const recentHeadlines = bundle.news
       .filter((n) => !competitorId || n.competitorId === competitorId)
-      .slice(0, 6)
-      .map((n) => `[${n.competitor} | ${n.date}] ${n.title}`)
-      .join(' | ');
-    const topGaps = bundle.seo.keywordGaps.slice(0, 6).map((g) => `"${g.keyword}" (${g.competitor} #${g.competitorPos})`).join(', ');
+      .slice(0, 8)
+      .map((n) => `[${n.competitor} | ${n.date}] ${n.title} (${n.url})`)
+      .join('\n');
+    const topGaps = bundle.seo.keywordGaps.slice(0, 8).map((g) => `"${g.keyword}" (${g.competitor} #${g.competitorPos})`).join(', ');
+
+    const tenderCtx = asksTenders
+      ? [
+          'OFFICIAL INDIAN PROCUREMENT PORTALS:',
+          ...(bundle.tenders?.portals || []).map((pt) => `- ${pt.name}: ${pt.url} (${pt.desc})`),
+          'LIVE & INDEXED MHE TENDERS / LISTINGS:',
+          ...(bundle.tenders?.live || []).slice(0, 10).map((t) => `- [${t.date || 'Live'} | ${t.source}] ${t.title} — URL: ${t.url} (${t.snippet || ''})`),
+          ...(bundle.tenders?.news || []).slice(0, 6).map((n) => `- [Tender News | ${n.date} | ${n.competitor}] ${n.title} — URL: ${n.url}`),
+          ...(bundle.tenders?.rankings || []).slice(0, 8).map((r) => `- [SERP #${r.position} | ${r.domain}] ${r.title || r.keyword} — URL: ${r.url}`),
+        ].join('\n')
+      : '';
+
+    const oppCtx = asksOpportunities
+      ? [
+          `TOP OPPORTUNITIES: ${(bundle.opportunities || []).slice(0, 6).map((o) => `${o.name} (Score:${o.score}, Segment:${o.segment}, Action:${o.recommendedAction})`).join(' | ')}`,
+          `BATTLE CARD INSIGHTS: ${(bundle.battleCards || []).slice(0, 4).map((b) => `${compNameMap.get(b.competitor_id) || 'Competitor'}: Win=${b.winning_strategy}`).join(' | ')}`,
+        ].join('\n')
+      : '';
+
+    const hiringCtx = asksHiring
+      ? `HIRING SIGNALS: ${(bundle.hiringSignals || []).slice(0, 8).map((h) => `[${h.competitor} | ${h.date}] ${h.title} (${h.url})`).join(' | ')}`
+      : '';
+
     const brochureCtx = chunks
-      .map((c, idx) => `[B${idx + 1}] ${c.competitor_name} (${c.source_url}): ${String(c.chunk_text || '').slice(0, 480)}`)
+      .map((c, idx) => `[B${idx + 1}] ${c.competitor_name} (${c.source_url}): ${String(c.chunk_text || '').slice(0, 520)}`)
       .join('\n\n');
     const webCtx = (webResults || [])
-      .map((w, idx) => `[W${idx + 1}] ${w.title} (${w.url}) — ${w.snippet}`)
+      .map((w, idx) => `[W${idx + 1}] ${w.title} | URL: ${w.url} | Source: ${w.source} | Snippet: ${w.snippet}`)
       .join('\n');
     const historyCtx = history
-      .map((m) => `${m.role === 'user' ? 'User' : 'Assistant'}: ${String(m.content || '').slice(0, 320)}`)
+      .map((m) => `${m.role === 'user' ? 'User' : 'Assistant'}: ${String(m.content || '').slice(0, 500)}`)
+      .join('\n');
+    const recalledItems = searchCopilotMemory(question, clientRecalled, 6);
+    const memoryCtx = recalledItems
+      .map((m, idx) => `[M${idx + 1} | ${m.date}] Q: ${m.question} -> A: ${String(m.answer || '').slice(0, 360)}`)
       .join('\n');
     const auditCtx = asksWebAudit && bundle.webAudit?.improvements
       ? `WEBSITE UX IMPROVEMENTS BENCHMARK: ${bundle.webAudit.improvements.map((i) => `${i.priority} ${i.area} (${i.benchmark})`).join(' | ')}`
@@ -437,34 +575,47 @@ app.post('/api/copilot', async (req, res) => {
       : '';
 
     const prompt = [
-      'You are the Godrej MHE Competitive Intelligence Copilot — a sharp, friendly advisor for Godrej Material Handling teams in India.',
-      'CONVERSATION & ACCURACY RULES:',
-      '1) Answer ONLY what the user specifically asked. Do NOT pad your answer with unrelated dashboard rankings, unasked SEO keyword tables, Tranco traffic stats, or extra lists.',
-      '2) Be natural, clear, and chat-friendly: start with a direct 1-2 sentence answer, then use clean bullets or a concise markdown table only if helpful.',
-      '3) Ground every fact strictly in the verified Supabase context, brochure excerpts [B#], and live Google India search results [W#] below. Never fabricate prices or internal bids.',
-      '4) If a specific spec or number is unavailable in the context, mention it briefly in one sentence without lecturing.',
-      asksRankings ? `TOP COMPETITOR RANKINGS: ${topCompetitors}` : '',
+      'You are the Godrej MHE Competitive Intelligence Copilot — an expert research and strategy advisor for Godrej Material Handling teams in India.',
+      'RESPONSE QUALITY & MEMORY RULES:',
+      '1) Answer ONLY what the user asked — NEVER pad with unrelated KPIs, rankings, or brochure citations.',
+      '2) Give a PROPER, DETAILED, WELL-STRUCTURED, CHAT-FRIENDLY answer: start with a clear summary, then present complete specifics (models, exact figures, tender titles/dates/portals, comparisons, or action steps) using clean markdown headings, bullets, or tables.',
+      '3) Always recall and build upon PREVIOUS CHAT CONTEXT and RECALLED MEMORY below when the user follows up, refers to earlier chats, or states preferences/facts to remember.',
+      '4) Ground every fact strictly in the verified Supabase context, Live Tenders context, PDF Brochure excerpts [B#], Recalled Memory [M#], and Live Google India Web Search results [W#] below. Never invent prices, fake tenders, or confidential Godrej bids.',
+      '5) Include direct clickable markdown links `[Source Name](https://...)` inline AND when Live Web Search [W#] results were used, finish with a clean `### Web Search Resources` bullet list summarizing the relevant URLs and findings.',
+      asksRankings ? `TOP COMPETITOR RANKINGS:\n${topCompetitors}` : '',
       relevantProducts.length ? `RELEVANT PRODUCT SPECS:\n${relevantProducts.join('\n')}` : '',
       (asksSeo && relevantSerps.length) ? `RELEVANT SERP RANKINGS:\n${relevantSerps.join('\n')}` : '',
       asksSeo ? `TOP INDIA SERP GAPS: ${topGaps || 'None yet'}` : '',
-      asksNews ? `RECENT NEWS: ${recentHeadlines || 'None yet'}` : '',
+      asksNews ? `RECENT NEWS:\n${recentHeadlines || 'None yet'}` : '',
+      tenderCtx,
+      oppCtx,
+      hiringCtx,
       trancoCtx,
       auditCtx,
       brochureCtx ? `PDF BROCHURE EXCERPTS:\n${brochureCtx}` : '',
-      webCtx ? `LIVE WEB SEARCH RESULTS (INDIA):\n${webCtx}` : '',
-      historyCtx ? `RECENT CONVERSATION:\n${historyCtx}` : '',
+      webCtx ? `LIVE WEB SEARCH RESULTS (GOOGLE INDIA):\n${webCtx}` : '',
+      memoryCtx ? `RECALLED MEMORY FROM PREVIOUS CHATS & TRAINED NOTES:\n${memoryCtx}` : '',
+      historyCtx ? `CURRENT CONVERSATION HISTORY:\n${historyCtx}` : '',
       `USER QUESTION: ${question}`,
-      'Reply directly to the user question in a warm, concise, accurate chat style. Cite [B1]/[W1] inline only where referencing a source.',
+      'Deliver a complete, detailed, chat-friendly answer with clickable resource links.',
     ].filter(Boolean).join('\n\n');
 
     const genRes = await generateContentWithRetry({
       model: 'gemini-3.5-flash-lite',
       contents: prompt,
-      config: { temperature: 0.1, maxOutputTokens: 900 },
+      config: { temperature: 0.15, maxOutputTokens: 1800 },
+    });
+
+    const answerText = (genRes.text || '').trim();
+    saveCopilotMemoryEntry({
+      question,
+      answer: answerText.slice(0, 700),
+      type: 'chat',
+      sourcesCount: (webResults || []).length + chunks.length,
     });
 
     res.json({
-      answer: (genRes.text || '').trim(),
+      answer: answerText,
       citations: chunks.map((c) => ({
         competitor: c.competitor_name,
         sourceUrl: c.source_url,
@@ -472,6 +623,7 @@ app.post('/api/copilot', async (req, res) => {
         excerpt: String(c.chunk_text || '').slice(0, 220),
       })),
       webSources: webResults || [],
+      recalledCount: recalledItems.length,
       model: 'gemini-3.5-flash-lite',
       latencyMs: Date.now() - started,
     });
@@ -722,7 +874,7 @@ app.post('/api/tenders/refresh', async (_req, res) => {
             if (!isClean(item.link) || seenUrls.has(item.link)) continue;
             seenUrls.add(item.link);
             let host = '';
-            try { host = new URL(item.link).hostname.replace(/^www\./, ''); } catch {}
+            try { host = new URL(item.link).hostname.replace(/^www\./, ''); } catch { }
             results.push({
               title: String(item.title || '').trim(),
               url: item.link,

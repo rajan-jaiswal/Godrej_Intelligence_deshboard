@@ -58,7 +58,9 @@ function readJsonSafe(filePath, fallback = null) {
 
 let memSiteTraffic = null;
 let memLiveTenders = null;
+let memTrancoTraffic = null;
 let memCopilotMemory = null;
+let lastAutoNewsSyncMs = 0;
 
 function loadCopilotMemory() {
   if (Array.isArray(memCopilotMemory)) return memCopilotMemory;
@@ -109,20 +111,44 @@ function searchCopilotMemory(question, clientRecalled = [], limit = 6) {
   return scored.slice(0, limit).map((s) => s.item);
 }
 
-function recordSitePageView(pageId = 'overview', referrer = '') {
+function recordSiteEvent({ type = 'pageview', pageId = 'overview', referrer = '', targetDomain = '', targetUrl = '', label = '' } = {}) {
   const base = memSiteTraffic || readJsonSafe(SITE_TRAFFIC_PATH, {
     totalVisits: 0,
+    totalClicks: 0,
+    clickThroughRate: 0,
     pageViews: {},
+    pageClicks: {},
+    clickedLinks: {},
     dailyVisits: {},
     recentReferrers: {},
     lastUpdated: null,
   });
+  base.pageViews = base.pageViews || {};
+  base.pageClicks = base.pageClicks || {};
+  base.clickedLinks = base.clickedLinks || {};
+  base.dailyVisits = base.dailyVisits || {};
+  base.recentReferrers = base.recentReferrers || {};
+
   const today = new Date().toISOString().slice(0, 10);
-  base.totalVisits = (base.totalVisits || 0) + 1;
-  base.pageViews[pageId] = (base.pageViews[pageId] || 0) + 1;
-  base.dailyVisits[today] = (base.dailyVisits[today] || 0) + 1;
-  const cleanRef = String(referrer || 'direct').slice(0, 80);
-  base.recentReferrers[cleanRef] = (base.recentReferrers[cleanRef] || 0) + 1;
+  if (type === 'click') {
+    base.totalClicks = (base.totalClicks || 0) + 1;
+    base.pageClicks[pageId] = (base.pageClicks[pageId] || 0) + 1;
+    const domKey = String(targetDomain || targetUrl || 'external').slice(0, 80);
+    const prev = base.clickedLinks[domKey] || { domain: domKey, label: String(label || domKey).slice(0, 60), url: String(targetUrl || '').slice(0, 200), clicks: 0 };
+    prev.clicks += 1;
+    if (label) prev.label = String(label).slice(0, 60);
+    if (targetUrl) prev.url = String(targetUrl).slice(0, 200);
+    base.clickedLinks[domKey] = prev;
+  } else {
+    base.totalVisits = (base.totalVisits || 0) + 1;
+    base.pageViews[pageId] = (base.pageViews[pageId] || 0) + 1;
+    base.dailyVisits[today] = (base.dailyVisits[today] || 0) + 1;
+    const cleanRef = String(referrer || 'direct').slice(0, 80);
+    base.recentReferrers[cleanRef] = (base.recentReferrers[cleanRef] || 0) + 1;
+  }
+  base.clickThroughRate = (base.totalVisits || 0) > 0
+    ? Number((((base.totalClicks || 0) / base.totalVisits) * 100).toFixed(1))
+    : 0;
   base.lastUpdated = new Date().toISOString();
   memSiteTraffic = base;
 
@@ -133,6 +159,115 @@ function recordSitePageView(pageId = 'overview', referrer = '') {
     // Read-only serverless filesystems (e.g., Vercel) use in-memory state cleanly
   }
   return base;
+}
+
+function parseRelativeDateToIso(raw) {
+  if (!raw) return new Date().toISOString();
+  const s = String(raw).trim();
+  const rel = s.match(/(\d+)\s+(minute|hour|day|week|month)s?\s+ago/i);
+  if (rel) {
+    const n = Number(rel[1]);
+    const unit = rel[2].toLowerCase();
+    const mult = unit === 'minute' ? 60_000 : unit === 'hour' ? 3_600_000 : unit === 'day' ? 86_400_000 : unit === 'week' ? 7 * 86_400_000 : 30 * 86_400_000;
+    return new Date(Date.now() - n * mult).toISOString();
+  }
+  const d = new Date(s);
+  return Number.isNaN(d.getTime()) ? new Date().toISOString() : d.toISOString();
+}
+
+async function syncLiveNewsToSupabase() {
+  if (!supabase) return { added: 0, totalNews: 0 };
+  const [{ data: comps }, { data: existingRows }] = await Promise.all([
+    supabase.from('competitors').select('id,name,urls_json').eq('active', true),
+    supabase.from('news_events').select('url').limit(1500),
+  ]);
+  const seenUrls = new Set((existingRows || []).map((r) => r.url));
+  const compByName = new Map((comps || []).map((c) => [c.name, c.id]));
+
+  const queries = [
+    { compName: 'Godrej Material Handling', q: 'Godrej Material Handling OR Godrej forklift India' },
+    { compName: 'Toyota Material Handling India', q: 'Toyota Material Handling India forklift warehouse' },
+    { compName: 'Jungheinrich India', q: 'Jungheinrich India forklift warehouse automation' },
+    { compName: 'Hyundai Material Handling', q: 'Hyundai forklift material handling India' },
+    { compName: 'KION Group (Linde / Dematic / STILL / Baoli)', q: 'Linde KION forklift warehouse India' },
+    { compName: 'Yale Material Handling', q: 'Yale Hyster forklift warehouse India' },
+    { compName: 'Crown Equipment', q: 'Crown forklift material handling India' },
+    { compName: null, q: 'India electric forklift warehouse intralogistics GeM tender' },
+  ];
+
+  const toInsert = [];
+  const classifyAndPush = (compName, title, url, source, publishedAt) => {
+    if (!title || !url || seenUrls.has(url)) return;
+    seenUrls.add(url);
+    const low = title.toLowerCase();
+    const category = /launch|unveil|new model|electric|lithium/i.test(low)
+      ? 'Product Launch'
+      : (/plant|factory|facility|expand|capex|center/i.test(low)
+        ? 'Facility/Capex'
+        : (/partner|deal|order|acquire|tender/i.test(low) ? 'Partnership/Deal' : 'General'));
+    toInsert.push({
+      competitor_id: compName ? (compByName.get(compName) || null) : null,
+      title,
+      source_name: source,
+      url,
+      published_at: publishedAt,
+      category,
+      ai_summary: `${title} (${source}) — Real-time Google News India feed.`,
+    });
+  };
+
+  // 1) Google News India RSS constrained to last 30 days (when:30d)
+  await Promise.all(queries.map(async ({ compName, q }) => {
+    try {
+      const rssUrl = `https://news.google.com/rss/search?q=${encodeURIComponent(`${q} when:30d`)}&hl=en-IN&gl=IN&ceid=IN:en`;
+      const resp = await fetch(rssUrl, { signal: AbortSignal.timeout(7000) });
+      if (!resp.ok) return;
+      const xml = await resp.text();
+      const items = [...xml.matchAll(/<item>([\s\S]*?)<\/item>/g)].slice(0, 6);
+      for (const m of items) {
+        const block = m[1];
+        const title = ((block.match(/<title><!\[CDATA\[(.*?)\]\]><\/title>/) || block.match(/<title>(.*?)<\/title>/))?.[1] || '').replace(/<[^>]+>/g, '').trim();
+        const url = (block.match(/<link>(.*?)<\/link>/)?.[1] || '').trim();
+        const pubRaw = (block.match(/<pubDate>(.*?)<\/pubDate>/)?.[1] || '').trim();
+        const source = ((block.match(/<source[^>]*>(.*?)<\/source>/)?.[1] || 'Google News India')).replace(/<[^>]+>/g, '').trim();
+        classifyAndPush(compName, title, url, source, parseRelativeDateToIso(pubRaw));
+      }
+    } catch {
+      // Continue cleanly
+    }
+  }));
+
+  // 2) Live Serper Google India News (past week & month) for ultra-fresh articles
+  if (process.env.SERPER_API_KEY) {
+    const serperNewsQueries = [
+      { compName: 'Godrej Material Handling', q: 'Godrej Material Handling forklift' },
+      { compName: null, q: 'forklift material handling warehouse automation India' },
+      { compName: 'Toyota Material Handling India', q: 'Toyota Material Handling forklift India' },
+      { compName: 'Jungheinrich India', q: 'Jungheinrich India forklift' },
+    ];
+    await Promise.all(serperNewsQueries.map(async ({ compName, q }) => {
+      try {
+        const resp = await fetch('https://google.serper.dev/news', {
+          method: 'POST',
+          headers: { 'X-API-KEY': process.env.SERPER_API_KEY, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ q, gl: 'in', hl: 'en', tbs: 'qdr:m', num: 6 }),
+          signal: AbortSignal.timeout(6500),
+        });
+        if (!resp.ok) return;
+        const json = await resp.json();
+        for (const n of json.news || []) {
+          classifyAndPush(compName, String(n.title || '').trim(), String(n.link || '').trim(), String(n.source || 'Google News India').trim(), parseRelativeDateToIso(n.date));
+        }
+      } catch {
+        // Non-fatal
+      }
+    }));
+  }
+
+  if (toInsert.length > 0) {
+    await supabase.from('news_events').insert(toInsert);
+  }
+  return { added: toInsert.length };
 }
 
 async function fetchLiveSupabaseData() {
@@ -192,8 +327,8 @@ async function fetchLiveSupabaseData() {
     serpRankings: allRankings,
     battleCards: cardsRes.data || [],
     webAudit: readJsonSafe(WEB_BENCHMARK_PATH, null),
-    trancoTraffic: readJsonSafe(TRANCO_TRAFFIC_PATH, null),
-    siteTraffic: readJsonSafe(SITE_TRAFFIC_PATH, { totalVisits: 0, pageViews: {}, dailyVisits: {} }),
+    trancoTraffic: memTrancoTraffic || readJsonSafe(TRANCO_TRAFFIC_PATH, null),
+    siteTraffic: memSiteTraffic || readJsonSafe(SITE_TRAFFIC_PATH, { totalVisits: 0, totalClicks: 0, clickThroughRate: 0, pageViews: {}, pageClicks: {}, clickedLinks: {}, dailyVisits: {} }),
     liveTenders: memLiveTenders || readJsonSafe(LIVE_TENDERS_PATH, []),
     tableCounts,
   });
@@ -213,7 +348,19 @@ async function getDashboardData(forceRefresh = false) {
     }
     return cacheEntry.data;
   }
-  const data = await fetchLiveSupabaseData();
+  let data = await fetchLiveSupabaseData();
+  const latestNewsTs = data.news?.[0]?.ts || 0;
+  if ((now - latestNewsTs > 6 * 3600_000) && (now - lastAutoNewsSyncMs > 1800_000)) {
+    lastAutoNewsSyncMs = now;
+    try {
+      const synced = await syncLiveNewsToSupabase();
+      if (synced.added > 0) {
+        data = await fetchLiveSupabaseData();
+      }
+    } catch {
+      // Non-fatal auto-sync fallback
+    }
+  }
   cacheEntry = { ts: Date.now(), data, refreshing: null };
   return data;
 }
@@ -360,7 +507,7 @@ async function runLiveWebSearch(question, competitorName = '') {
           if (!isCleanUrl(item.link) || seenLinks.has(item.link)) continue;
           seenLinks.add(item.link);
           let host = 'Google India Search';
-          try { host = new URL(item.link).hostname.replace(/^www\./, ''); } catch {}
+          try { host = new URL(item.link).hostname.replace(/^www\./, ''); } catch { }
           allOrganic.push({
             title: String(item.title || '').trim(),
             url: String(item.link || '').trim(),
@@ -468,16 +615,16 @@ app.post('/api/copilot', async (req, res) => {
       getDashboardData(false),
       asksProductOrBrochure
         ? (async () => {
-            try {
-              return await genai.models.embedContent({
-                model: 'gemini-embedding-2',
-                contents: question,
-                config: { taskType: 'RETRIEVAL_QUERY', outputDimensionality: 768 },
-              });
-            } catch {
-              return null;
-            }
-          })()
+          try {
+            return await genai.models.embedContent({
+              model: 'gemini-embedding-2',
+              contents: question,
+              config: { taskType: 'RETRIEVAL_QUERY', outputDimensionality: 768 },
+            });
+          } catch {
+            return null;
+          }
+        })()
         : Promise.resolve(null),
       useWebSearch ? runLiveWebSearch(question, compNameHint) : Promise.resolve([]),
     ]);
@@ -496,13 +643,13 @@ app.post('/api/copilot', async (req, res) => {
 
     const relevantProducts = asksProductOrBrochure
       ? (bundle.products || [])
-          .filter((p) => {
-            if (competitorId && p.competitor_id !== competitorId) return false;
-            const text = `${compNameMap.get(p.competitor_id) || ''} ${p.model_name} ${p.category} ${p.battery_type || ''}`.toLowerCase();
-            return competitorId || qTokens.some((tok) => text.includes(tok));
-          })
-          .slice(0, 14)
-          .map((p) => `${compNameMap.get(p.competitor_id) || 'OEM'} | ${p.model_name} | ${p.category} | Cap:${p.capacity_kg ?? '-'}kg | Lift:${p.lift_height_mm ?? '-'}mm | Batt:${p.battery_type || '-'}${p.brochure_url ? ` | BrochurePDF:${p.brochure_url}` : ''}${p.source_url ? ` | SpecPage:${p.source_url}` : ''}`)
+        .filter((p) => {
+          if (competitorId && p.competitor_id !== competitorId) return false;
+          const text = `${compNameMap.get(p.competitor_id) || ''} ${p.model_name} ${p.category} ${p.battery_type || ''}`.toLowerCase();
+          return competitorId || qTokens.some((tok) => text.includes(tok));
+        })
+        .slice(0, 14)
+        .map((p) => `${compNameMap.get(p.competitor_id) || 'OEM'} | ${p.model_name} | ${p.category} | Cap:${p.capacity_kg ?? '-'}kg | Lift:${p.lift_height_mm ?? '-'}mm | Batt:${p.battery_type || '-'}${p.brochure_url ? ` | BrochurePDF:${p.brochure_url}` : ''}${p.source_url ? ` | SpecPage:${p.source_url}` : ''}`)
       : [];
 
     const asksRankings = /rank|ranking|leader|landscape|stand|score|compare all|overview|summary/i.test(qLower);
@@ -516,9 +663,9 @@ app.post('/api/copilot', async (req, res) => {
 
     const relevantSerps = asksSeo
       ? (bundle.seo?.latestRankings || [])
-          .filter((r) => qTokens.some((tok) => `${r.keyword} ${r.domain} ${r.bucket}`.toLowerCase().includes(tok)))
-          .slice(0, 15)
-          .map((r) => `"${r.keyword}" -> #${r.position} ${r.domain} (${r.url})`)
+        .filter((r) => qTokens.some((tok) => `${r.keyword} ${r.domain} ${r.bucket}`.toLowerCase().includes(tok)))
+        .slice(0, 15)
+        .map((r) => `"${r.keyword}" -> #${r.position} ${r.domain} (${r.url})`)
       : [];
 
     const topCompetitors = bundle.scoreboard
@@ -534,20 +681,20 @@ app.post('/api/copilot', async (req, res) => {
 
     const tenderCtx = asksTenders
       ? [
-          'OFFICIAL INDIAN PROCUREMENT PORTALS:',
-          ...(bundle.tenders?.portals || []).map((pt) => `- ${pt.name}: ${pt.url} (${pt.desc})`),
-          'LIVE & INDEXED MHE TENDERS / LISTINGS:',
-          ...(bundle.tenders?.live || []).slice(0, 10).map((t) => `- [${t.date || 'Live'} | ${t.source}] ${t.title} — URL: ${t.url} (${t.snippet || ''})`),
-          ...(bundle.tenders?.news || []).slice(0, 6).map((n) => `- [Tender News | ${n.date} | ${n.competitor}] ${n.title} — URL: ${n.url}`),
-          ...(bundle.tenders?.rankings || []).slice(0, 8).map((r) => `- [SERP #${r.position} | ${r.domain}] ${r.title || r.keyword} — URL: ${r.url}`),
-        ].join('\n')
+        'OFFICIAL INDIAN PROCUREMENT PORTALS:',
+        ...(bundle.tenders?.portals || []).map((pt) => `- ${pt.name}: ${pt.url} (${pt.desc})`),
+        'LIVE & INDEXED MHE TENDERS / LISTINGS:',
+        ...(bundle.tenders?.live || []).slice(0, 10).map((t) => `- [${t.date || 'Live'} | ${t.source}] ${t.title} — URL: ${t.url} (${t.snippet || ''})`),
+        ...(bundle.tenders?.news || []).slice(0, 6).map((n) => `- [Tender News | ${n.date} | ${n.competitor}] ${n.title} — URL: ${n.url}`),
+        ...(bundle.tenders?.rankings || []).slice(0, 8).map((r) => `- [SERP #${r.position} | ${r.domain}] ${r.title || r.keyword} — URL: ${r.url}`),
+      ].join('\n')
       : '';
 
     const oppCtx = asksOpportunities
       ? [
-          `TOP OPPORTUNITIES: ${(bundle.opportunities || []).slice(0, 6).map((o) => `${o.name} (Score:${o.score}, Segment:${o.segment}, Action:${o.recommendedAction})`).join(' | ')}`,
-          `BATTLE CARD INSIGHTS: ${(bundle.battleCards || []).slice(0, 4).map((b) => `${compNameMap.get(b.competitor_id) || 'Competitor'}: Win=${b.winning_strategy}`).join(' | ')}`,
-        ].join('\n')
+        `TOP OPPORTUNITIES: ${(bundle.opportunities || []).slice(0, 6).map((o) => `${o.name} (Score:${o.score}, Segment:${o.segment}, Action:${o.recommendedAction})`).join(' | ')}`,
+        `BATTLE CARD INSIGHTS: ${(bundle.battleCards || []).slice(0, 4).map((b) => `${compNameMap.get(b.competitor_id) || 'Competitor'}: Win=${b.winning_strategy}`).join(' | ')}`,
+      ].join('\n')
       : '';
 
     const hiringCtx = asksHiring
@@ -581,7 +728,7 @@ app.post('/api/copilot', async (req, res) => {
       '2) Give a PROPER, DETAILED, WELL-STRUCTURED, CHAT-FRIENDLY answer: start with a clear summary, then present complete specifics (models, exact figures, tender titles/dates/portals, comparisons, or action steps) using clean markdown headings, bullets, or tables.',
       '3) Always recall and build upon PREVIOUS CHAT CONTEXT and RECALLED MEMORY below when the user follows up, refers to earlier chats, or states preferences/facts to remember.',
       '4) Ground every fact strictly in the verified Supabase context, Live Tenders context, PDF Brochure excerpts [B#], Recalled Memory [M#], and Live Google India Web Search results [W#] below. Never invent prices, fake tenders, or confidential Godrej bids.',
-      '5) Include direct clickable markdown links `[Source Name](https://...)` inline AND when Live Web Search [W#] results were used, finish with a clean `### Web Search Resources` bullet list summarizing the relevant URLs and findings.',
+      '5) Keep references minimal & clean: weave at most 2–3 direct clickable `[Label](https://...)` links inline where useful, and NEVER append a separate bibliography or "Web Search Resources" link list at the end.',
       asksRankings ? `TOP COMPETITOR RANKINGS:\n${topCompetitors}` : '',
       relevantProducts.length ? `RELEVANT PRODUCT SPECS:\n${relevantProducts.join('\n')}` : '',
       (asksSeo && relevantSerps.length) ? `RELEVANT SERP RANKINGS:\n${relevantSerps.join('\n')}` : '',
@@ -616,13 +763,13 @@ app.post('/api/copilot', async (req, res) => {
 
     res.json({
       answer: answerText,
-      citations: chunks.map((c) => ({
+      citations: chunks.slice(0, 2).map((c) => ({
         competitor: c.competitor_name,
         sourceUrl: c.source_url,
         similarity: Number((c.similarity || 0).toFixed(3)),
         excerpt: String(c.chunk_text || '').slice(0, 220),
       })),
-      webSources: webResults || [],
+      webSources: (webResults || []).slice(0, 3),
       recalledCount: recalledItems.length,
       model: 'gemini-3.5-flash-lite',
       latencyMs: Date.now() - started,
@@ -764,77 +911,141 @@ app.get('/api/image-proxy', async (req, res) => {
 });
 
 app.post('/api/traffic/track', (req, res) => {
+  const type = req.body?.type === 'click' ? 'click' : 'pageview';
   const pageId = String(req.body?.pageId || 'overview').slice(0, 40);
   const referrer = String(req.body?.referrer || req.headers.referer || 'direct');
-  const updated = recordSitePageView(pageId, referrer);
+  const updated = recordSiteEvent({
+    type,
+    pageId,
+    referrer,
+    targetDomain: req.body?.targetDomain,
+    targetUrl: req.body?.targetUrl,
+    label: req.body?.label,
+  });
   if (cacheEntry.data && updated) {
     cacheEntry.data.siteTraffic = updated;
   }
   res.json({ ok: true, siteTraffic: updated });
 });
 
+app.post('/api/traffic/refresh', async (_req, res) => {
+  try {
+    const domainsToCheck = [
+      'godrejenterprises.com',
+      'toyotamaterialhandlingindia.com',
+      'jungheinrich.in',
+      'lindemhe.com',
+      'crown.com',
+      'yale.com',
+      'hyundai-ce.com',
+    ];
+    const existing = memTrancoTraffic || readJsonSafe(TRANCO_TRAFFIC_PATH, { generatedAt: null, domains: [], cruxSpeeds: [] });
+    const existingMap = new Map((existing.domains || []).map((d) => [d.domain, d]));
+
+    // 1) Live Tranco global rank API
+    const updatedDomains = await Promise.all(domainsToCheck.map(async (domain) => {
+      const prev = existingMap.get(domain) || { domain, series: [] };
+      try {
+        const resp = await fetch(`https://tranco-list.eu/api/ranks/domain/${encodeURIComponent(domain)}`, {
+          signal: AbortSignal.timeout(6000),
+        });
+        if (resp.ok) {
+          const json = await resp.json();
+          const ranks = Array.isArray(json.ranks) ? json.ranks : [];
+          if (ranks.length > 0) {
+            const series = ranks
+              .map((r) => ({ date: String(r.date || '').slice(0, 10), rank: Number(r.rank) }))
+              .filter((r) => r.date && r.rank > 0)
+              .sort((a, b) => a.date.localeCompare(b.date));
+            return {
+              domain,
+              latestRank: series[series.length - 1]?.rank || prev.latestRank || null,
+              series: series.length ? series : (prev.series || []),
+            };
+          }
+        }
+      } catch {
+        // Fallback to cached series
+      }
+      return prev;
+    }));
+
+    // 2) Live Google PageSpeed / CrUX (when quota/key available) + direct live HTTP TTFB / load latency fallback
+    const psiKey = (process.env.PAGESPEED_API_KEY || '').trim();
+    const cruxSpeeds = await Promise.all(domainsToCheck.map(async (domain) => {
+      try {
+        const keyParam = psiKey ? `&key=${encodeURIComponent(psiKey)}` : '';
+        const apiUrl = `https://www.googleapis.com/pagespeedonline/v5/runPagespeed?url=${encodeURIComponent(`https://www.${domain}`)}&strategy=mobile&category=performance${keyParam}`;
+        const resp = await fetch(apiUrl, { signal: AbortSignal.timeout(7000) });
+        if (resp.ok) {
+          const json = await resp.json();
+          const score = json?.lighthouseResult?.categories?.performance?.score;
+          const cruxMetrics = json?.loadingExperience?.metrics || {};
+          const lcpMs = cruxMetrics?.LARGEST_CONTENTFUL_PAINT_MS?.percentile || null;
+          const fcpMs = cruxMetrics?.FIRST_CONTENTFUL_PAINT_MS?.percentile || null;
+          return {
+            domain,
+            perfScore: score != null ? Math.round(score * 100) : null,
+            lcpMs,
+            fcpMs,
+            ttfbMs: null,
+            status: json?.loadingExperience?.overall_category || (score != null ? (score >= 0.7 ? 'FAST' : 'MODERATE') : 'LIVE'),
+          };
+        }
+      } catch {
+        // Fall through to direct live HTTP latency probe
+      }
+      for (const prefix of [`https://www.${domain}`, `https://${domain}`]) {
+        const t0 = Date.now();
+        try {
+          const probe = await fetch(prefix, {
+            headers: { 'User-Agent': 'Mozilla/5.0 (compatible; GodrejMHEMonitor/1.0)' },
+            signal: AbortSignal.timeout(6500),
+          });
+          await probe.text();
+          const ms = Date.now() - t0;
+          const status = ms <= 800 ? 'FAST' : (ms <= 1800 ? 'MODERATE' : 'SLOW');
+          const estScore = Math.max(25, Math.min(98, Math.round(100 - ms / 35)));
+          return {
+            domain,
+            perfScore: estScore,
+            lcpMs: null,
+            fcpMs: null,
+            ttfbMs: ms,
+            status,
+          };
+        } catch {
+          // Try next host variant
+        }
+      }
+      return { domain, perfScore: null, lcpMs: null, fcpMs: null, ttfbMs: null, status: 'Unreachable' };
+    }));
+
+    const payload = {
+      generatedAt: new Date().toISOString(),
+      domains: updatedDomains,
+      cruxSpeeds,
+    };
+    memTrancoTraffic = payload;
+    try {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+      fs.writeFileSync(TRANCO_TRAFFIC_PATH, JSON.stringify(payload, null, 2), 'utf-8');
+    } catch {
+      // Serverless read-only fallback
+    }
+    const fresh = await getDashboardData(true);
+    res.json({ ok: true, trancoTraffic: fresh.trancoTraffic });
+  } catch (err) {
+    res.status(500).json({ error: err.message || 'Live traffic refresh failed' });
+  }
+});
+
 app.post('/api/news/refresh', async (_req, res) => {
   try {
     if (!supabase) return res.status(503).json({ error: 'Supabase not configured' });
-    const { data: comps } = await supabase.from('competitors').select('id,name,urls_json').eq('active', true);
-    const { data: existingRows } = await supabase.from('news_events').select('url').limit(1000);
-    const seenUrls = new Set((existingRows || []).map((r) => r.url));
-
-    const queries = [
-      { compName: 'Godrej Material Handling', q: 'Godrej Material Handling forklift intralogistics India' },
-      { compName: 'Toyota Material Handling India', q: 'Toyota Material Handling India forklift warehouse' },
-      { compName: 'Jungheinrich India', q: 'Jungheinrich India forklift warehouse automation' },
-      { compName: 'Hyundai Material Handling', q: 'Hyundai forklift material handling India' },
-      { compName: 'KION Group (Linde / Dematic / STILL / Baoli)', q: 'Linde KION forklift warehouse India' },
-      { compName: null, q: 'India electric forklift warehouse intralogistics GeM tender' },
-    ];
-
-    const compByName = new Map((comps || []).map((c) => [c.name, c.id]));
-    const toInsert = [];
-
-    await Promise.all(queries.map(async ({ compName, q }) => {
-      try {
-        const rssUrl = `https://news.google.com/rss/search?q=${encodeURIComponent(q)}&hl=en-IN&gl=IN&ceid=IN:en`;
-        const resp = await fetch(rssUrl, { signal: AbortSignal.timeout(7000) });
-        if (!resp.ok) return;
-        const xml = await resp.text();
-        const items = [...xml.matchAll(/<item>([\s\S]*?)<\/item>/g)].slice(0, 6);
-        for (const m of items) {
-          const block = m[1];
-          const title = ((block.match(/<title><!\[CDATA\[(.*?)\]\]><\/title>/) || block.match(/<title>(.*?)<\/title>/))?.[1] || '').replace(/<[^>]+>/g, '').trim();
-          const url = (block.match(/<link>(.*?)<\/link>/)?.[1] || '').trim();
-          const pubRaw = (block.match(/<pubDate>(.*?)<\/pubDate>/)?.[1] || '').trim();
-          const source = ((block.match(/<source[^>]*>(.*?)<\/source>/)?.[1] || 'Google News India')).replace(/<[^>]+>/g, '').trim();
-          if (!title || !url || seenUrls.has(url)) continue;
-          seenUrls.add(url);
-          const pubDate = pubRaw ? new Date(pubRaw) : new Date();
-          const publishedAt = Number.isNaN(pubDate.getTime()) ? new Date().toISOString() : pubDate.toISOString();
-          const low = title.toLowerCase();
-          const category = /launch|unveil|new model|electric|lithium/i.test(low)
-            ? 'Product Launch'
-            : (/plant|factory|facility|expand|capex|center/i.test(low)
-              ? 'Facility/Capex'
-              : (/partner|deal|order|acquire|tender/i.test(low) ? 'Partnership/Deal' : 'General'));
-          toInsert.push({
-            competitor_id: compName ? (compByName.get(compName) || null) : null,
-            title,
-            source_name: source,
-            url,
-            published_at: publishedAt,
-            category,
-            ai_summary: `${title} (${source}) — Real-time Google News India feed.`,
-          });
-        }
-      } catch {
-        // Continue other queries cleanly
-      }
-    }));
-
-    if (toInsert.length > 0) {
-      await supabase.from('news_events').insert(toInsert);
-    }
+    const result = await syncLiveNewsToSupabase();
     const fresh = await getDashboardData(true);
-    res.json({ ok: true, added: toInsert.length, totalNews: fresh.news.length });
+    res.json({ ok: true, added: result.added, totalNews: fresh.news.length, latestDate: fresh.news[0]?.date || null });
   } catch (err) {
     res.status(500).json({ error: err.message || 'Live news refresh failed' });
   }

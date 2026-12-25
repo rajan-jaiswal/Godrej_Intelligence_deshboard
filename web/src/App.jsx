@@ -113,6 +113,17 @@ export default function App() {
   }
 
   useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (['localhost', '127.0.0.1'].includes(window.location.hostname)) return;
+    if (document.querySelector('script[data-vercel-insights]')) return;
+    const s = document.createElement('script');
+    s.src = '/_vercel/insights/script.js';
+    s.defer = true;
+    s.dataset.vercelInsights = '1';
+    document.body.appendChild(s);
+  }, []);
+
+  useEffect(() => {
     loadDashboard(false);
   }, [authenticated]);
 
@@ -121,8 +132,35 @@ export default function App() {
     fetch('/api/traffic/track', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ pageId: activePage, referrer: document.referrer || 'direct' }),
+      body: JSON.stringify({ type: 'pageview', pageId: activePage, referrer: document.referrer || 'direct' }),
     }).catch(() => {});
+  }, [activePage, authenticated, authRequired]);
+
+  useEffect(() => {
+    if (authRequired && !authenticated) return;
+    const onDocClick = (e) => {
+      const anchor = e.target?.closest?.('a[href^="http"]');
+      if (!anchor) return;
+      try {
+        const parsed = new URL(anchor.href);
+        fetch('/api/traffic/track', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          keepalive: true,
+          body: JSON.stringify({
+            type: 'click',
+            pageId: activePage,
+            targetUrl: anchor.href,
+            targetDomain: parsed.hostname.replace(/^www\./, ''),
+            label: (anchor.textContent || parsed.hostname).trim(),
+          }),
+        }).catch(() => {});
+      } catch {
+        // Ignore invalid URL
+      }
+    };
+    document.addEventListener('click', onDocClick);
+    return () => document.removeEventListener('click', onDocClick);
   }, [activePage, authenticated, authRequired]);
 
   async function handleUnlock(e) {
@@ -223,7 +261,7 @@ export default function App() {
           />
         );
       case 'traffic':
-        return <TrafficPage data={data} />;
+        return <TrafficPage data={data} onRefresh={() => loadDashboard(true)} />;
       case 'seo':
         return <SeoPage data={data} />;
       case 'news':

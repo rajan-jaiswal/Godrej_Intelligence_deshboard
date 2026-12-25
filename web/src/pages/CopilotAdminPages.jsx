@@ -180,14 +180,8 @@ const WELCOME_MESSAGE = {
 
 export function CopilotPage({ data }) {
   const { competitors = [] } = data;
-  const [messages, setMessages] = useState(() => {
-    try {
-      const saved = JSON.parse(localStorage.getItem(CHAT_STORAGE_KEY) || 'null');
-      return Array.isArray(saved) && saved.length > 0 ? saved : [WELCOME_MESSAGE];
-    } catch {
-      return [WELCOME_MESSAGE];
-    }
-  });
+  // Always start every Copilot visit with a clean New Chat, while keeping learnedMemory intact for recall
+  const [messages, setMessages] = useState([WELCOME_MESSAGE]);
   const [learnedMemory, setLearnedMemory] = useState(() => {
     try {
       const saved = JSON.parse(localStorage.getItem(MEMORY_STORAGE_KEY) || '[]');
@@ -203,15 +197,12 @@ export function CopilotPage({ data }) {
   const [useWebSearch, setUseWebSearch] = useState(true);
   const [loading, setLoading] = useState(false);
   const [copiedIdx, setCopiedIdx] = useState(null);
-  const feedEndRef = useRef(null);
+  const feedContainerRef = useRef(null);
 
   useEffect(() => {
-    try {
-      localStorage.setItem(CHAT_STORAGE_KEY, JSON.stringify(messages.slice(-50)));
-    } catch {
-      // Ignore quota errors
+    if (feedContainerRef.current) {
+      feedContainerRef.current.scrollTop = feedContainerRef.current.scrollHeight;
     }
-    feedEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
   }, [messages, loading]);
 
   useEffect(() => {
@@ -324,11 +315,11 @@ export function CopilotPage({ data }) {
   }
 
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
+    <div className="flex flex-col h-[calc(100vh-110px)] min-h-[520px] gap-2.5 overflow-hidden">
+      <div className="flex flex-wrap items-center justify-between gap-2 shrink-0">
         <div>
-          <h1 className="text-xl font-bold text-slate-900">AI Copilot</h1>
-          <p className="text-xs text-slate-500">Executive competitive assistant grounded in Supabase, PDF brochures, and live Google India web search.</p>
+          <h1 className="text-lg font-bold text-slate-900">AI Copilot</h1>
+          <p className="text-[11px] text-slate-500">Fresh chat on open · Automatic chat memory recall · Grounded in Supabase + Google India.</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <label className="inline-flex items-center gap-1.5 text-xs font-semibold bg-white border border-slate-200 rounded-lg px-3 py-1.5 cursor-pointer text-slate-700 shadow-xs">
@@ -414,36 +405,36 @@ export function CopilotPage({ data }) {
         </Card>
       )}
 
-      {/* Suggested Query Chips */}
-      <div className="flex flex-wrap gap-2">
+      {/* Suggested Query Chips (single compact scrollable row so input bar never overflows viewport) */}
+      <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 shrink-0">
         {suggestions.map((s) => (
           <button
             key={s}
             onClick={() => askQuestion(s)}
-            className="inline-flex items-center gap-1.5 text-xs bg-white hover:bg-blue-50 text-slate-700 hover:text-blue-700 border border-slate-200 hover:border-blue-300 px-3.5 py-1.5 rounded-full transition cursor-pointer shadow-xs"
+            className="inline-flex items-center gap-1 text-[11px] whitespace-nowrap bg-white hover:bg-blue-50 text-slate-700 hover:text-blue-700 border border-slate-200 hover:border-blue-300 px-3 py-1 rounded-full transition cursor-pointer shrink-0"
           >
             <Sparkles className="w-3 h-3 text-violet-600" /> {s}
           </button>
         ))}
       </div>
 
-      <Card className="overflow-hidden flex flex-col h-[620px] border-slate-200 shadow-sm">
+      <Card className="flex-1 min-h-0 overflow-hidden flex flex-col border-slate-200 shadow-sm">
         {/* Sleek Top Chat Header */}
-        <div className="px-5 py-3 bg-gradient-to-r from-[#0F2342] to-[#1D3E73] text-white flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
-            <span className="w-8 h-8 rounded-xl bg-blue-500/20 border border-blue-400/30 flex items-center justify-center">
-              <Bot className="w-4 h-4 text-blue-200" />
+        <div className="px-4 py-2 bg-gradient-to-r from-[#0F2342] to-[#1D3E73] text-white flex items-center justify-between shrink-0">
+          <div className="flex items-center gap-2">
+            <span className="w-7 h-7 rounded-lg bg-blue-500/20 border border-blue-400/30 flex items-center justify-center">
+              <Bot className="w-3.5 h-3.5 text-blue-200" />
             </span>
             <div>
               <div className="text-xs font-bold tracking-wide">Godrej MHE Intelligence Copilot</div>
-              <div className="text-[10px] text-blue-200">Supabase + pgvector Brochures + Live Google India Search</div>
+              <div className="text-[10px] text-blue-200">New Chat · Recalls {learnedMemory.length} learned chats</div>
             </div>
           </div>
           <Badge color="green">● Online</Badge>
         </div>
 
         {/* Chat Feed */}
-        <div className="flex-1 overflow-y-auto p-5 space-y-5 bg-slate-50/70">
+        <div ref={feedContainerRef} className="flex-1 min-h-0 overflow-y-auto p-4 space-y-4 bg-slate-50/70">
           {messages.map((m, idx) => (
             <div key={idx} className={`flex items-start gap-3 ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}>
               {m.role === 'assistant' && (
@@ -486,49 +477,31 @@ export function CopilotPage({ data }) {
                 )}
 
                 {(m.citations?.length > 0 || m.webSources?.length > 0) && (
-                  <div className="mt-3 pt-3 border-t border-slate-100 space-y-2">
-                    <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                      Verified Web Search Resources &amp; Brochures ({(m.webSources?.length || 0) + (m.citations?.length || 0)})
-                    </div>
-                    {m.citations?.length > 0 && (
-                      <div className="flex flex-wrap gap-1.5">
-                        {m.citations.map((c, ci) => (
-                          <a
-                            key={`b-${ci}`}
-                            href={c.sourceUrl}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="inline-flex items-center gap-1 text-[11px] bg-blue-50/70 border border-blue-200 px-2.5 py-1 rounded-lg text-blue-700 hover:bg-blue-100 transition"
-                          >
-                            <strong>[B{ci + 1}]</strong> {c.competitor} PDF ({c.similarity})
-                          </a>
-                        ))}
-                      </div>
-                    )}
-                    {m.webSources?.length > 0 && (
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-                        {m.webSources.map((w, wi) => (
-                          <a
-                            key={`w-${wi}`}
-                            href={w.url}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="group block bg-emerald-50/50 hover:bg-emerald-50 border border-emerald-200 rounded-lg p-2.5 transition"
-                          >
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="text-[11px] font-bold text-emerald-900 group-hover:underline truncate">
-                                [W{wi + 1}] {w.title}
-                              </span>
-                              <ExternalLink className="w-3 h-3 text-emerald-700 shrink-0" />
-                            </div>
-                            <div className="text-[10px] font-semibold text-emerald-700 mt-0.5">{w.source}</div>
-                            {w.snippet && (
-                              <div className="text-[11px] text-slate-600 mt-1 line-clamp-2">{w.snippet}</div>
-                            )}
-                          </a>
-                        ))}
-                      </div>
-                    )}
+                  <div className="mt-2.5 pt-2 border-t border-slate-100 flex flex-wrap items-center gap-1.5">
+                    <span className="text-[10px] font-semibold text-slate-400 mr-0.5">Sources:</span>
+                    {(m.citations || []).slice(0, 2).map((c, ci) => (
+                      <a
+                        key={`b-${ci}`}
+                        href={c.sourceUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 text-[10px] bg-blue-50 border border-blue-200 px-2 py-0.5 rounded-md text-blue-700 hover:bg-blue-100 transition"
+                      >
+                        <strong>[B{ci + 1}]</strong> {c.competitor} PDF
+                      </a>
+                    ))}
+                    {(m.webSources || []).slice(0, 3).map((w, wi) => (
+                      <a
+                        key={`w-${wi}`}
+                        href={w.url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 text-[10px] bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-md text-emerald-800 hover:bg-emerald-100 transition max-w-[190px] truncate"
+                        title={w.title}
+                      >
+                        <strong>[W{wi + 1}]</strong> {w.source || w.title}
+                      </a>
+                    ))}
                   </div>
                 )}
               </div>
@@ -546,7 +519,6 @@ export function CopilotPage({ data }) {
               Recalling previous context, searching Supabase &amp; Google India web resources...
             </div>
           )}
-          <div ref={feedEndRef} />
         </div>
 
         <form

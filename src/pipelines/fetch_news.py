@@ -33,9 +33,12 @@ GENERAL_INDIA_MHE_QUERIES = [
 ]
 
 
-def build_google_news_rss_url(query: str) -> str:
-    """Build localized Google News India RSS search URL."""
-    return GOOGLE_NEWS_RSS_TEMPLATE.format(query=quote_plus(query.strip()))
+def build_google_news_rss_url(query: str, days: int = 30) -> str:
+    """Build localized Google News India RSS search URL scoped to recent days."""
+    q = query.strip()
+    if "when:" not in q.lower():
+        q = f"{q} when:{days}d"
+    return GOOGLE_NEWS_RSS_TEMPLATE.format(query=quote_plus(q))
 
 
 def parse_published_at(raw_date: str | None) -> str | None:

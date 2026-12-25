@@ -47,7 +47,7 @@ function daysAgoIso(days) {
 
 export function enrichNews(news = [], competitors = []) {
   const compMap = new Map(competitors.map((c) => [c.id, c.name]));
-  return news.map((n, idx) => {
+  const normalized = news.map((n) => {
     const text = `${n.title || ''} ${n.ai_summary || ''}`.toLowerCase();
     const posHits = POSITIVE_TERMS.filter((t) => text.includes(t)).length;
     const negHits = NEGATIVE_TERMS.filter((t) => text.includes(t)).length;
@@ -61,9 +61,24 @@ export function enrichNews(news = [], competitors = []) {
     else if (HIRING_TERMS.some((t) => text.includes(t))) signalBucket = 'Hiring';
     else if (cat.toLowerCase().includes('launch') || cat.toLowerCase().includes('automation')) signalBucket = 'Product';
 
+    const rawTs = n.published_at || n.created_at || '';
+    const parsedMs = rawTs ? Date.parse(rawTs) : 0;
+    const ts = Number.isNaN(parsedMs) ? 0 : parsedMs;
+    const dateIso = ts > 0 ? new Date(ts).toISOString().slice(0, 10) : String(rawTs).slice(0, 10);
+    let dateDisplay = dateIso;
+    if (ts > 0) {
+      try {
+        dateDisplay = new Date(ts).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
+      } catch {
+        dateDisplay = dateIso;
+      }
+    }
+
     return {
       id: n.id,
-      date: String(n.published_at || n.created_at || '').slice(0, 10),
+      date: dateIso,
+      dateDisplay,
+      ts,
       competitorId: n.competitor_id || null,
       competitor: compMap.get(n.competitor_id) || 'India MHE Market',
       category: cat,
@@ -72,11 +87,16 @@ export function enrichNews(news = [], competitors = []) {
       source: n.source_name || 'Google News India',
       sentiment,
       impactScore: impact,
-      trending: idx < 5 || impact >= 8,
+      trending: false,
       summary: n.ai_summary || '',
       url: n.url || '',
     };
   });
+  normalized.sort((a, b) => (b.ts - a.ts) || (b.impactScore - a.impactScore));
+  return normalized.map((item, idx) => ({
+    ...item,
+    trending: idx < 5 || (item.ts > Date.now() - 14 * 86400 * 1000 && item.impactScore >= 8),
+  }));
 }
 
 const BAD_PDF_TERMS = [
@@ -142,13 +162,17 @@ export function computeAnalyticsBundle(raw) {
     let top3 = 0;
     let top10 = 0;
     let trafficProxy = 0;
+    let ctrSum = 0;
     for (const pos of bestLatest.values()) {
       visRaw += Math.max(0, 21 - pos);
       if (pos <= 3) top3 += 1;
       if (pos <= 10) top10 += 1;
-      trafficProxy += ctrProxy(pos) * 45;
+      const ctr = ctrProxy(pos);
+      ctrSum += ctr;
+      trafficProxy += ctr * 45;
     }
     const visScore = Number(Math.min(100, (visRaw / (totalKwLatest * 20)) * 100 * 4).toFixed(1));
+    const weightedCtrPct = bestLatest.size > 0 ? Number(((ctrSum / bestLatest.size) * 100).toFixed(1)) : 0;
     trafficProxy = Math.round(trafficProxy);
 
     const bestPrev = new Map();
@@ -211,6 +235,7 @@ export function computeAnalyticsBundle(raw) {
       serpTop3: top3,
       serpTop10: top10,
       trafficProxy,
+      weightedCtrPct,
       productsTracked: compProds.length,
       news30d: compNews.length,
       weeklyActivity: weeklyChanges + weeklyNews,

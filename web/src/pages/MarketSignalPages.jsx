@@ -17,12 +17,15 @@ import {
 import { RefreshCw } from 'lucide-react';
 import { Badge, CHART_COLORS, Card, EmptyState, ExternalLinkPill, GuardrailBanner, KpiCard } from '../components/UiKit.jsx';
 
-export function TrafficPage({ data }) {
+export function TrafficPage({ data, onRefresh }) {
   const { traffic = {}, trancoTraffic = null, siteTraffic = {} } = data;
+  const [refreshingLive, setRefreshingLive] = useState(false);
+  const [liveStatus, setLiveStatus] = useState('');
   const domains = traffic.domains || [];
   const bucketMix = traffic.bucketMix || [];
   const total = Math.max(1, traffic.totalProxyVisits || 0);
   const trancoDomains = (trancoTraffic?.domains || []).filter((d) => d.latestRank);
+  const cruxSpeeds = trancoTraffic?.cruxSpeeds || [];
   const rankedCharts = useMemo(() => {
     const byDate = new Map();
     const top4 = trancoDomains.slice(0, 5);
@@ -36,25 +39,65 @@ export function TrafficPage({ data }) {
   }, [trancoDomains]);
 
   const pageViewRows = Object.entries(siteTraffic?.pageViews || {})
-    .map(([page, views]) => ({ page, views }))
+    .map(([page, views]) => ({
+      page,
+      views,
+      clicks: siteTraffic?.pageClicks?.[page] || 0,
+      ctr: views > 0 ? Number((((siteTraffic?.pageClicks?.[page] || 0) / views) * 100).toFixed(1)) : 0,
+    }))
     .sort((a, b) => b.views - a.views);
+
+  const topClickedLinks = Object.values(siteTraffic?.clickedLinks || {})
+    .sort((a, b) => b.clicks - a.clicks)
+    .slice(0, 8);
+
+  async function handleRefreshTraffic() {
+    setRefreshingLive(true);
+    setLiveStatus('');
+    try {
+      const resp = await fetch('/api/traffic/refresh', { method: 'POST' });
+      const json = await resp.json();
+      if (!resp.ok) throw new Error(json.error || 'Refresh failed');
+      setLiveStatus(`Synced live Tranco global ranks & Google Chrome UX (CrUX) speed across ${json.trancoTraffic?.domains?.length || 0} OEMs.`);
+      if (onRefresh) await onRefresh();
+    } catch (err) {
+      setLiveStatus(`Error: ${err.message}`);
+    } finally {
+      setRefreshingLive(false);
+    }
+  }
 
   return (
     <div className="space-y-4">
-      <div>
-        <h1 className="text-xl font-bold text-slate-900">Traffic Intelligence</h1>
-        <p className="text-xs text-slate-500">Live website/app telemetry + Tranco 30-day global domain rank + India SERP organic click proxy.</p>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h1 className="text-xl font-bold text-slate-900">Traffic &amp; Click-Rate Intelligence</h1>
+          <p className="text-xs text-slate-500">Live Vercel Web Analytics + Portal Click-Through Rate (CTR) + Tranco Global Ranks + Google CrUX Speed + SERP CTR.</p>
+        </div>
+        <button
+          onClick={handleRefreshTraffic}
+          disabled={refreshingLive}
+          className="inline-flex items-center gap-1.5 text-xs font-semibold bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white px-3.5 py-2 rounded-lg cursor-pointer"
+        >
+          <RefreshCw className={`w-3.5 h-3.5 ${refreshingLive ? 'animate-spin' : ''}`} />
+          {refreshingLive ? 'Syncing Live Telemetry...' : 'Sync Live Tranco & Google CrUX'}
+        </button>
       </div>
 
-      <GuardrailBanner title="Multi-Layer ₹0 Traffic Telemetry">
-        Combines (1) real live page-visit tracking on this portal (<strong>{siteTraffic?.totalVisits || 0}</strong> logged visits),
-        (2) free 30-day Tranco global domain traffic ranks ({trancoDomains.length} OEM domains), and (3) India SERP click potential across{' '}
-        <strong>{data.kpis.serpRankingsCount}</strong> rankings.
+      {liveStatus && (
+        <div className="text-xs bg-blue-50 border border-blue-200 text-blue-800 px-3.5 py-2 rounded-lg font-medium">
+          {liveStatus}
+        </div>
+      )}
+
+      <GuardrailBanner title="Verified Live Telemetry & Honest Attribution (₹0 Stack)">
+        Real-time measurements include: (1) <strong>Vercel Web Analytics</strong> + live portal clicks (<strong>{siteTraffic?.totalClicks || 0}</strong> outbound clicks / <strong>{siteTraffic?.clickThroughRate || 0}% CTR</strong>),
+        (2) <strong>Tranco API</strong> global domain popularity, (3) <strong>Google CrUX / PageSpeed</strong> real-user load speed, and (4) <strong>Google India SERP CTR Model</strong> across {data.kpis.serpRankingsCount} rankings. (Private competitor GA4 clickstream requires paid SimilarWeb/Semrush APIs outside the ₹0 stack.)
       </GuardrailBanner>
 
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <KpiCard title="Godrej Est. Click Proxy" value={traffic.godrejProxyVisits.toLocaleString()} subtitle="India organic SERP proxy" />
-        <KpiCard title="Godrej Share of Tracked" value={`${((traffic.godrejProxyVisits / total) * 100).toFixed(1)}%`} />
+        <KpiCard title="Godrej SERP Click Rate" value={`${traffic.domains?.find((d) => d.tier === 0)?.weightedCtrPct ?? 0}%`} subtitle={`${traffic.godrejProxyVisits.toLocaleString()} est. monthly clicks`} />
+        <KpiCard title="Godrej Share of Tracked" value={`${((traffic.godrejProxyVisits / total) * 100).toFixed(1)}%`} subtitle="Across India SERP rankings" />
         <KpiCard
           title="Godrej Tranco Global Rank"
           value={(() => {
@@ -63,7 +106,11 @@ export function TrafficPage({ data }) {
           })()}
           subtitle="Lower rank = higher global traffic"
         />
-        <KpiCard title="Portal Live Pageviews" value={siteTraffic?.totalVisits || 0} subtitle="Tracked via /api/traffic/track" />
+        <KpiCard
+          title="Live Portal CTR & Clicks"
+          value={`${siteTraffic?.clickThroughRate ?? 0}% (${siteTraffic?.totalClicks ?? 0})`}
+          subtitle={`${siteTraffic?.totalVisits || 0} live pageviews · Vercel Analytics ON`}
+        />
       </div>
 
       {domains.length === 0 ? (
@@ -128,25 +175,119 @@ export function TrafficPage({ data }) {
           )}
         </Card>
 
-        <Card className="lg:col-span-5 p-4">
-          <div className="text-sm font-semibold text-slate-900 mb-2">Live Portal Traffic Telemetry</div>
-          <p className="text-[11px] text-slate-500 mb-3">Real-time pageviews recorded on this platform across sessions.</p>
+        <Card className="lg:col-span-5 p-4 space-y-3">
+          <div>
+            <div className="text-sm font-semibold text-slate-900">Live Portal Clicks &amp; CTR Telemetry</div>
+            <p className="text-[11px] text-slate-500">Real-time pageviews, outbound link clicks &amp; click-through rates across sessions.</p>
+          </div>
           {pageViewRows.length === 0 ? (
-            <div className="text-xs text-slate-500 py-8 text-center">Navigate between pages to record live telemetry.</div>
+            <div className="text-xs text-slate-500 py-8 text-center">Navigate or click competitor links to record live telemetry.</div>
           ) : (
-            <div className="overflow-y-auto max-h-60">
+            <div className="overflow-y-auto max-h-48">
               <table className="w-full text-left text-xs">
                 <thead className="bg-slate-50 border-b border-slate-200 text-slate-500">
                   <tr>
-                    <th className="py-2 px-3">Section / Page</th>
-                    <th className="py-2 px-3 text-right">Pageviews</th>
+                    <th className="py-2 px-2.5">Section</th>
+                    <th className="py-2 px-2.5 text-right">Views</th>
+                    <th className="py-2 px-2.5 text-right">Clicks</th>
+                    <th className="py-2 px-2.5 text-right">CTR</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {pageViewRows.map((pv) => (
                     <tr key={pv.page}>
-                      <td className="py-2 px-3 font-medium text-slate-800 capitalize">{pv.page}</td>
-                      <td className="py-2 px-3 text-right font-bold text-blue-600">{pv.views}</td>
+                      <td className="py-1.5 px-2.5 font-medium text-slate-800 capitalize">{pv.page}</td>
+                      <td className="py-1.5 px-2.5 text-right font-semibold text-blue-600">{pv.views}</td>
+                      <td className="py-1.5 px-2.5 text-right font-semibold text-emerald-700">{pv.clicks}</td>
+                      <td className="py-1.5 px-2.5 text-right text-slate-600">{pv.ctr}%</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+          {topClickedLinks.length > 0 && (
+            <div className="pt-2 border-t border-slate-100">
+              <div className="text-[11px] font-semibold text-slate-700 mb-1.5">Most Clicked External Resources</div>
+              <div className="space-y-1 max-h-24 overflow-y-auto text-[11px]">
+                {topClickedLinks.map((lnk) => (
+                  <div key={lnk.domain} className="flex items-center justify-between gap-2 text-slate-600">
+                    <span className="truncate">{lnk.domain}</span>
+                    <Badge color="blue">{lnk.clicks} clicks</Badge>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </Card>
+      </div>
+
+      {/* Competitor SERP Click-Rate (CTR%) + Live Google CrUX Speed Benchmark */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+        <Card className="lg:col-span-7 overflow-hidden">
+          <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
+            <div>
+              <div className="text-sm font-semibold text-slate-900">Competitor Google India Organic Click Rate (CTR %)</div>
+              <div className="text-[11px] text-slate-500">Weighted SERP click-through potential from real Google India keyword positions.</div>
+            </div>
+            <Badge color="blue">Real SERP CTR Model</Badge>
+          </div>
+          <div className="overflow-x-auto max-h-72">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 sticky top-0">
+                <tr>
+                  <th className="py-2 px-3">OEM</th>
+                  <th className="py-2 px-3">Top 3</th>
+                  <th className="py-2 px-3">Top 10</th>
+                  <th className="py-2 px-3">Avg SERP CTR</th>
+                  <th className="py-2 px-3">Est. Clicks</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {domains.slice(0, 12).map((d) => (
+                  <tr key={d.competitorId} className={d.tier === 0 ? 'bg-emerald-50/50 font-semibold' : 'hover:bg-slate-50'}>
+                    <td className="py-2 px-3 text-slate-900">{d.name}</td>
+                    <td className="py-2 px-3">{d.serpTop3}</td>
+                    <td className="py-2 px-3">{d.serpTop10}</td>
+                    <td className="py-2 px-3 font-bold text-emerald-700">{d.weightedCtrPct ?? 0}%</td>
+                    <td className="py-2 px-3 font-semibold text-blue-700">{d.trafficProxy.toLocaleString()}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </Card>
+
+        <Card className="lg:col-span-5 overflow-hidden">
+          <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
+            <div>
+              <div className="text-sm font-semibold text-slate-900">Google CrUX Real-User Speed</div>
+              <div className="text-[11px] text-slate-500">Live Chrome UX mobile speed &amp; bounce-risk benchmark.</div>
+            </div>
+            <Badge color="green">Free CrUX API</Badge>
+          </div>
+          {cruxSpeeds.length === 0 ? (
+            <div className="p-6 text-center text-xs text-slate-500">
+              Click <strong>&quot;Sync Live Tranco &amp; Google CrUX&quot;</strong> above to fetch live Google Chrome user speed scores for Godrej &amp; Top OEMs.
+            </div>
+          ) : (
+            <div className="overflow-x-auto max-h-72">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-50 border-b border-slate-200 text-slate-500">
+                  <tr>
+                    <th className="py-2 px-3">Domain</th>
+                    <th className="py-2 px-3">Speed Score</th>
+                    <th className="py-2 px-3">LCP / Load</th>
+                    <th className="py-2 px-3">UX Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {cruxSpeeds.map((cs) => (
+                    <tr key={cs.domain} className={cs.domain.includes('godrej') ? 'bg-emerald-50/50 font-semibold' : ''}>
+                      <td className="py-2 px-3">{cs.domain}</td>
+                      <td className="py-2 px-3 font-bold text-blue-700">{cs.perfScore != null ? `${cs.perfScore}/100` : '-'}</td>
+                      <td className="py-2 px-3">{(cs.lcpMs || cs.ttfbMs) ? `${((cs.lcpMs || cs.ttfbMs) / 1000).toFixed(2)}s` : '-'}</td>
+                      <td className="py-2 px-3"><Badge color={cs.status === 'FAST' || cs.status === 'GOOD' ? 'green' : 'amber'}>{cs.status}</Badge></td>
                     </tr>
                   ))}
                 </tbody>
@@ -417,7 +558,10 @@ export function NewsPage({ data, onRefresh }) {
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h1 className="text-xl font-bold text-slate-900">News &amp; Market Signals</h1>
-          <p className="text-xs text-slate-500">Real-time Google News India RSS summaries, sentiment, daily date filter &amp; impact scoring.</p>
+          <p className="text-xs text-slate-500">
+            Real-time Google News India &amp; Serper live articles sorted newest-first
+            {news[0]?.dateDisplay ? ` · Latest story: ${news[0].dateDisplay}` : ''}.
+          </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <input
@@ -502,7 +646,7 @@ export function NewsPage({ data, onRefresh }) {
                       </Badge>
                       <Badge color={n.sentiment === 'Positive' ? 'teal' : 'slate'}>{n.sentiment}</Badge>
                     </div>
-                    <span className="text-[11px] text-slate-400">{n.date}</span>
+                    <span className="text-[11px] font-medium text-slate-500">{n.dateDisplay || n.date}</span>
                   </div>
                   <div className="text-sm font-semibold text-slate-900 mt-1.5">{n.title}</div>
                   <div className="text-[11px] text-slate-500 mt-1">{n.competitor} · {n.source}</div>
@@ -520,7 +664,7 @@ export function NewsPage({ data, onRefresh }) {
                 </div>
                 <h2 className="text-base font-bold text-slate-900">{activeItem.title}</h2>
                 <div className="text-xs text-slate-500">
-                  {activeItem.competitor} · {activeItem.source} · {activeItem.date}
+                  {activeItem.competitor} · {activeItem.source} · {activeItem.dateDisplay || activeItem.date}
                 </div>
                 <p className="text-xs text-slate-700 leading-relaxed bg-slate-50 p-3.5 rounded-lg border border-slate-200">
                   {activeItem.summary || 'No AI summary stored.'}

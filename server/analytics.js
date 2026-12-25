@@ -172,7 +172,7 @@ export function computeAnalyticsBundle(raw) {
       trafficProxy += ctr * 45;
     }
     const visScore = Number(Math.min(100, (visRaw / (totalKwLatest * 20)) * 100 * 4).toFixed(1));
-    const weightedCtrPct = bestLatest.size > 0 ? Number(((ctrSum / bestLatest.size) * 100).toFixed(1)) : 0;
+    const weightedCtrPct = bestLatest.size > 0 ? Number((ctrSum / bestLatest.size).toFixed(1)) : 0;
     trafficProxy = Math.round(trafficProxy);
 
     const bestPrev = new Map();
@@ -539,6 +539,7 @@ export function computeAnalyticsBundle(raw) {
       tier: Number(c.tier ?? 3),
       domain: normDomain(c.domain),
       totalModels: cProds.length,
+      modelNames: cProds.map((p) => p.model_name).filter(Boolean),
       liIonModels: liIon,
       safetyModels: safetyCount,
       automationModels: autoCount,

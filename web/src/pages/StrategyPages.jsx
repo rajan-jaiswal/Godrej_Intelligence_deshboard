@@ -62,6 +62,8 @@ export function ProductComparisonPage({ data }) {
   const [modelOverrides, setModelOverrides] = useState({});
   const [catFilter, setCatFilter] = useState('All');
   const [liOnly, setLiOnly] = useState(false);
+  const [brandFilter, setBrandFilter] = useState('All');
+  const [expandedBrands, setExpandedBrands] = useState({});
 
   const compMap = new Map(competitors.map((c) => [c.id, c]));
   const categories = useMemo(() => ['All', ...new Set(products.map((p) => p.category || 'General MHE'))], [products]);
@@ -80,8 +82,14 @@ export function ProductComparisonPage({ data }) {
     });
   }, [products, catFilter, liOnly]);
 
+  const tableProducts = useMemo(() => {
+    if (brandFilter === 'All') return filteredProducts;
+    return filteredProducts.filter((p) => p.competitor_id === brandFilter);
+  }, [filteredProducts, brandFilter]);
+
   const slotSelections = slotDefs.map((slot) => {
     const compObj = compMap.get(slot.cid);
+    const totalBrandModels = products.filter((p) => p.competitor_id === slot.cid).length;
     const rawProds = filteredProducts.filter((p) => p.competitor_id === slot.cid);
     // Keep native Godrej-branded models first in Godrej column
     const compProds = slot.key === 'godrej'
@@ -93,7 +101,7 @@ export function ProductComparisonPage({ data }) {
       : rawProds;
     const overrideId = modelOverrides[slot.key];
     const featured = compProds.find((p) => p.id === overrideId) || compProds[0] || null;
-    return { ...slot, compObj, compProds, featured };
+    return { ...slot, compObj, compProds, totalBrandModels, featured };
   });
 
   const maxCap = Math.max(0, ...slotSelections.map((s) => Number(s.featured?.capacity_kg || 0)));
@@ -196,7 +204,7 @@ export function ProductComparisonPage({ data }) {
       {/* 3-Column Visual Comparison matching Design Board 08 */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         {slotSelections.map((slot, idx) => {
-          const { compObj, compProds, featured } = slot;
+          const { compObj, compProds, totalBrandModels, featured } = slot;
           const imgUrl = featured?.specs_json?.image_url;
 
           return (
@@ -247,7 +255,9 @@ export function ProductComparisonPage({ data }) {
                     {featured ? featured.model_name : 'No model extracted yet'}
                   </div>
                   <div className="text-[11px] text-slate-400">
-                    {featured ? `${featured.category} (${compProds.length} models total)` : 'Run crawl_sites to extract'}
+                    {featured
+                      ? `${featured.category} (${compProds.length === totalBrandModels ? `${totalBrandModels} models` : `${compProds.length} matching of ${totalBrandModels} total`})`
+                      : 'No models match filter'}
                   </div>
                 </div>
 
@@ -367,6 +377,7 @@ export function ProductComparisonPage({ data }) {
               <tr>
                 <th className="py-2.5 px-3">OEM / Brand</th>
                 <th className="py-2.5 px-3">Models</th>
+                <th className="py-2.5 px-3">Product Names Listed</th>
                 <th className="py-2.5 px-3">Li-Ion</th>
                 <th className="py-2.5 px-3">Safety</th>
                 <th className="py-2.5 px-3">Automation</th>
@@ -377,28 +388,59 @@ export function ProductComparisonPage({ data }) {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {brandProductSummary.map((b) => (
-                <tr key={b.competitorId} className={b.tier === 0 ? 'bg-emerald-50/50 font-semibold' : 'hover:bg-slate-50'}>
-                  <td className="py-2 px-3 text-slate-900">
-                    {b.name} {b.tier === 0 && <Badge color="green">You</Badge>}
-                    {b.tier === 1 && <Badge color="blue">Top 5</Badge>}
-                  </td>
-                  <td className="py-2 px-3 font-bold text-blue-700">{b.totalModels}</td>
-                  <td className="py-2 px-3">{b.liIonModels}</td>
-                  <td className="py-2 px-3">{b.safetyModels}</td>
-                  <td className="py-2 px-3">{b.automationModels}</td>
-                  <td className="py-2 px-3">{b.telematicsModels}</td>
-                  <td className="py-2 px-3">{b.maxCapacityKg ? `${b.maxCapacityKg.toLocaleString()} kg` : '-'}</td>
-                  <td className="py-2 px-3">{b.maxLiftMm ? `${b.maxLiftMm.toLocaleString()} mm` : '-'}</td>
-                  <td className="py-2 px-3">
-                    {b.brochures.length > 0 ? (
-                      <a href={b.brochures[0].sourceUrl} target="_blank" rel="noreferrer" className="text-emerald-700 font-semibold hover:underline">
-                        {b.brochures.length} PDF(s) ↗
-                      </a>
-                    ) : null}
-                  </td>
-                </tr>
-              ))}
+              {brandProductSummary.map((b) => {
+                const names = b.modelNames || [];
+                const isExpanded = Boolean(expandedBrands[b.competitorId]);
+                const shownNames = isExpanded ? names : names.slice(0, 4);
+                return (
+                  <tr key={b.competitorId} className={b.tier === 0 ? 'bg-emerald-50/50 font-semibold' : 'hover:bg-slate-50'}>
+                    <td className="py-2 px-3 text-slate-900 align-top">
+                      <button
+                        type="button"
+                        onClick={() => setBrandFilter(b.competitorId)}
+                        className="text-left hover:text-blue-700 hover:underline cursor-pointer"
+                        title="Filter specification table below to this brand"
+                      >
+                        {b.name}
+                      </button>{' '}
+                      {b.tier === 0 && <Badge color="green">You</Badge>}
+                      {b.tier === 1 && <Badge color="blue">Top 5</Badge>}
+                    </td>
+                    <td className="py-2 px-3 font-bold text-blue-700 align-top">{b.totalModels}</td>
+                    <td className="py-2 px-3 max-w-xs align-top font-normal text-slate-700">
+                      {names.length === 0 ? (
+                        <span className="text-slate-400">No models crawled yet</span>
+                      ) : (
+                        <div className="space-y-1">
+                          <div className="text-[11px] leading-relaxed">{shownNames.join(', ')}</div>
+                          {names.length > 4 && (
+                            <button
+                              type="button"
+                              onClick={() => setExpandedBrands((prev) => ({ ...prev, [b.competitorId]: !isExpanded }))}
+                              className="text-[10px] font-semibold text-blue-600 hover:underline cursor-pointer"
+                            >
+                              {isExpanded ? 'Show fewer' : `Show all ${names.length} products`}
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </td>
+                    <td className="py-2 px-3 align-top">{b.liIonModels}</td>
+                    <td className="py-2 px-3 align-top">{b.safetyModels}</td>
+                    <td className="py-2 px-3 align-top">{b.automationModels}</td>
+                    <td className="py-2 px-3 align-top">{b.telematicsModels}</td>
+                    <td className="py-2 px-3 align-top">{b.maxCapacityKg ? `${b.maxCapacityKg.toLocaleString()} kg` : '-'}</td>
+                    <td className="py-2 px-3 align-top">{b.maxLiftMm ? `${b.maxLiftMm.toLocaleString()} mm` : '-'}</td>
+                    <td className="py-2 px-3 align-top">
+                      {b.brochures.length > 0 ? (
+                        <a href={b.brochures[0].sourceUrl} target="_blank" rel="noreferrer" className="text-emerald-700 font-semibold hover:underline">
+                          {b.brochures.length} PDF(s) ↗
+                        </a>
+                      ) : null}
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
@@ -427,10 +469,23 @@ export function ProductComparisonPage({ data }) {
 
       {/* Full Specification Matrix */}
       <Card className="overflow-hidden">
-        <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
-          <span className="text-sm font-semibold text-slate-900">All Extracted Public Product Specifications ({filteredProducts.length})</span>
+        <div className="px-4 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+          <span className="text-sm font-semibold text-slate-900">All Extracted Public Product Specifications ({tableProducts.length})</span>
+          <select
+            value={brandFilter}
+            onChange={(e) => setBrandFilter(e.target.value)}
+            className="text-xs bg-white border border-slate-200 rounded-lg px-2.5 py-1.5"
+          >
+            <option value="All">All Companies ({filteredProducts.length} models)</option>
+            {competitors.map((c) => {
+              const cnt = filteredProducts.filter((p) => p.competitor_id === c.id).length;
+              return (
+                <option key={c.id} value={c.id}>{c.name} ({cnt})</option>
+              );
+            })}
+          </select>
         </div>
-        {filteredProducts.length === 0 ? (
+        {tableProducts.length === 0 ? (
           <div className="p-6 text-center text-xs text-slate-500">No products match current filters.</div>
         ) : (
           <div className="overflow-x-auto max-h-96">
@@ -449,7 +504,7 @@ export function ProductComparisonPage({ data }) {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {filteredProducts.map((p) => {
+                {tableProducts.map((p) => {
                   const brand = compMap.get(p.competitor_id);
                   const img = topBrandIds.has(p.competitor_id) ? p.specs_json?.image_url : '';
                   return (
@@ -866,6 +921,7 @@ export function TenderPage({ data }) {
         snippet: r.keyword ? `Query: ${r.keyword}` : '',
       })),
     ];
+    rows.sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
     return rows;
   }, [combinedLive, news, rankings]);
 

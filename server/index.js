@@ -61,6 +61,7 @@ let memLiveTenders = null;
 let memTrancoTraffic = null;
 let memCopilotMemory = null;
 let lastAutoNewsSyncMs = 0;
+let lastAutoTenderSyncMs = 0;
 
 function loadCopilotMemory() {
   if (Array.isArray(memCopilotMemory)) return memCopilotMemory;
@@ -350,16 +351,30 @@ async function getDashboardData(forceRefresh = false) {
   }
   let data = await fetchLiveSupabaseData();
   const latestNewsTs = data.news?.[0]?.ts || 0;
+  const latestTenderDate = (data.tenders?.live?.[0]?.date || '');
+  const latestTenderTs = latestTenderDate ? Date.parse(latestTenderDate) || 0 : 0;
+  let needRefetch = false;
+
   if ((now - latestNewsTs > 6 * 3600_000) && (now - lastAutoNewsSyncMs > 1800_000)) {
     lastAutoNewsSyncMs = now;
     try {
       const synced = await syncLiveNewsToSupabase();
-      if (synced.added > 0) {
-        data = await fetchLiveSupabaseData();
-      }
+      if (synced.added > 0) needRefetch = true;
     } catch {
       // Non-fatal auto-sync fallback
     }
+  }
+  if ((!(data.tenders?.live?.length) || (now - latestTenderTs > 12 * 3600_000)) && (now - lastAutoTenderSyncMs > 1800_000)) {
+    lastAutoTenderSyncMs = now;
+    try {
+      const tendersList = await syncLiveTenders();
+      if (tendersList.length > 0) needRefetch = true;
+    } catch {
+      // Non-fatal tender fallback
+    }
+  }
+  if (needRefetch) {
+    data = await fetchLiveSupabaseData();
   }
   cacheEntry = { ts: Date.now(), data, refreshing: null };
   return data;
@@ -1051,93 +1066,98 @@ app.post('/api/news/refresh', async (_req, res) => {
   }
 });
 
+async function syncLiveTenders() {
+  const NOISE = ['facebook.com', 'instagram.com', 'youtube.com', 'linkedin.com', 'twitter.com', 'x.com'];
+  const isClean = (u) => {
+    const low = String(u || '').toLowerCase();
+    return low.startsWith('http') && !NOISE.some((d) => low.includes(d));
+  };
+  const results = [];
+  const seenUrls = new Set();
+  const todayIso = new Date().toISOString().slice(0, 10);
+
+  // 1) Live Serper.dev Google India search for GeM / CPPP / IREPS MHE tenders (current month)
+  if (process.env.SERPER_API_KEY) {
+    const queries = [
+      'site:gem.gov.in OR site:eprocure.gov.in OR site:ireps.gov.in forklift OR "reach truck" OR stacker tender',
+      '"forklift" OR "pallet truck" OR "material handling" GeM PSU Railways tender India',
+    ];
+    await Promise.all(queries.map(async (q) => {
+      try {
+        const resp = await fetch('https://google.serper.dev/search', {
+          method: 'POST',
+          headers: {
+            'X-API-KEY': process.env.SERPER_API_KEY,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ q, gl: 'in', hl: 'en', tbs: 'qdr:m', num: 8 }),
+          signal: AbortSignal.timeout(7000),
+        });
+        if (!resp.ok) return;
+        const json = await resp.json();
+        for (const item of json.organic || []) {
+          if (!isClean(item.link) || seenUrls.has(item.link)) continue;
+          seenUrls.add(item.link);
+          let host = '';
+          try { host = new URL(item.link).hostname.replace(/^www\./, ''); } catch { }
+          results.push({
+            title: String(item.title || '').trim(),
+            url: item.link,
+            source: host || 'Public Tender Portal',
+            snippet: String(item.snippet || '').slice(0, 180),
+            date: parseRelativeDateToIso(item.date).slice(0, 10),
+            type: /gem\.gov|eprocure|etenders|ireps/i.test(item.link) ? 'Govt Portal' : 'Public Listing',
+          });
+        }
+      } catch {
+        // Non-fatal
+      }
+    }));
+  }
+
+  // 2) Live Google News India RSS for GeM / PSU / Defence forklift tenders (last 30 days)
+  try {
+    const rssUrl = `https://news.google.com/rss/search?q=${encodeURIComponent('GeM forklift tender India OR CPPP material handling tender when:30d')}&hl=en-IN&gl=IN&ceid=IN:en`;
+    const resp = await fetch(rssUrl, { signal: AbortSignal.timeout(6000) });
+    if (resp.ok) {
+      const xml = await resp.text();
+      const items = [...xml.matchAll(/<item>([\s\S]*?)<\/item>/g)].slice(0, 8);
+      for (const m of items) {
+        const block = m[1];
+        const title = ((block.match(/<title><!\[CDATA\[(.*?)\]\]><\/title>/) || block.match(/<title>(.*?)<\/title>/))?.[1] || '').replace(/<[^>]+>/g, '').trim();
+        const url = (block.match(/<link>(.*?)<\/link>/)?.[1] || '').trim();
+        const pubRaw = (block.match(/<pubDate>(.*?)<\/pubDate>/)?.[1] || '').trim();
+        const source = ((block.match(/<source[^>]*>(.*?)<\/source>/)?.[1] || 'Google News India')).replace(/<[^>]+>/g, '').trim();
+        if (!title || !isClean(url) || seenUrls.has(url)) continue;
+        seenUrls.add(url);
+        results.push({
+          title,
+          url,
+          source,
+          snippet: 'Live procurement news / tender coverage',
+          date: parseRelativeDateToIso(pubRaw).slice(0, 10) || todayIso,
+          type: 'Tender News',
+        });
+      }
+    }
+  } catch {
+    // Non-fatal
+  }
+
+  results.sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+  memLiveTenders = results;
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.writeFileSync(LIVE_TENDERS_PATH, JSON.stringify(results, null, 2), 'utf-8');
+  } catch {
+    // Serverless read-only fallback
+  }
+  return results;
+}
+
 app.post('/api/tenders/refresh', async (_req, res) => {
   try {
-    const NOISE = ['facebook.com', 'instagram.com', 'youtube.com', 'linkedin.com', 'twitter.com', 'x.com'];
-    const isClean = (u) => {
-      const low = String(u || '').toLowerCase();
-      return low.startsWith('http') && !NOISE.some((d) => low.includes(d));
-    };
-    const results = [];
-    const seenUrls = new Set();
-    const todayIso = new Date().toISOString().slice(0, 10);
-
-    // 1) Live Serper.dev Google India search for GeM / CPPP / IREPS MHE tenders
-    if (process.env.SERPER_API_KEY) {
-      const queries = [
-        'site:gem.gov.in OR site:eprocure.gov.in OR site:ireps.gov.in forklift OR "reach truck" OR stacker tender',
-        '"forklift" OR "pallet truck" OR "material handling" GeM PSU Railways tender India',
-      ];
-      await Promise.all(queries.map(async (q) => {
-        try {
-          const resp = await fetch('https://google.serper.dev/search', {
-            method: 'POST',
-            headers: {
-              'X-API-KEY': process.env.SERPER_API_KEY,
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({ q, gl: 'in', hl: 'en', num: 8 }),
-            signal: AbortSignal.timeout(7000),
-          });
-          if (!resp.ok) return;
-          const json = await resp.json();
-          for (const item of json.organic || []) {
-            if (!isClean(item.link) || seenUrls.has(item.link)) continue;
-            seenUrls.add(item.link);
-            let host = '';
-            try { host = new URL(item.link).hostname.replace(/^www\./, ''); } catch { }
-            results.push({
-              title: String(item.title || '').trim(),
-              url: item.link,
-              source: host || 'Public Tender Portal',
-              snippet: String(item.snippet || '').slice(0, 180),
-              date: todayIso,
-              type: /gem\.gov|eprocure|etenders|ireps/i.test(item.link) ? 'Govt Portal' : 'Public Listing',
-            });
-          }
-        } catch {
-          // Non-fatal
-        }
-      }));
-    }
-
-    // 2) Live Google News India RSS for GeM / PSU / Defence forklift tenders
-    try {
-      const rssUrl = 'https://news.google.com/rss/search?q=GeM+forklift+tender+India+OR+CPPP+material+handling+tender&hl=en-IN&gl=IN&ceid=IN:en';
-      const resp = await fetch(rssUrl, { signal: AbortSignal.timeout(6000) });
-      if (resp.ok) {
-        const xml = await resp.text();
-        const items = [...xml.matchAll(/<item>([\s\S]*?)<\/item>/g)].slice(0, 8);
-        for (const m of items) {
-          const block = m[1];
-          const title = ((block.match(/<title><!\[CDATA\[(.*?)\]\]><\/title>/) || block.match(/<title>(.*?)<\/title>/))?.[1] || '').replace(/<[^>]+>/g, '').trim();
-          const url = (block.match(/<link>(.*?)<\/link>/)?.[1] || '').trim();
-          const pubRaw = (block.match(/<pubDate>(.*?)<\/pubDate>/)?.[1] || '').trim();
-          const source = ((block.match(/<source[^>]*>(.*?)<\/source>/)?.[1] || 'Google News India')).replace(/<[^>]+>/g, '').trim();
-          if (!title || !isClean(url) || seenUrls.has(url)) continue;
-          seenUrls.add(url);
-          const d = pubRaw ? new Date(pubRaw) : new Date();
-          results.push({
-            title,
-            url,
-            source,
-            snippet: 'Live procurement news / tender coverage',
-            date: Number.isNaN(d.getTime()) ? todayIso : d.toISOString().slice(0, 10),
-            type: 'Tender News',
-          });
-        }
-      }
-    } catch {
-      // Non-fatal
-    }
-
-    memLiveTenders = results;
-    try {
-      fs.mkdirSync(DATA_DIR, { recursive: true });
-      fs.writeFileSync(LIVE_TENDERS_PATH, JSON.stringify(results, null, 2), 'utf-8');
-    } catch {
-      // Serverless read-only fallback
-    }
+    const results = await syncLiveTenders();
     const fresh = await getDashboardData(true);
     res.json({ ok: true, count: results.length, live: fresh.tenders?.live || results });
   } catch (err) {
